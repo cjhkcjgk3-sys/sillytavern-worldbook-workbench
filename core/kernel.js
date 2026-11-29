@@ -64,6 +64,17 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
         }
         runtime.listeners.length = 0;
 
+        for (const panel of runtime.panels) {
+            try { host.unmountPanel?.(entry.descriptor.id, panel); } catch (err) { console.error(`[工作台基座:${entry.descriptor.id}] 卸载面板失败`, err); }
+            try { panel?.remove?.(); } catch {}
+        }
+        runtime.panels.length = 0;
+
+        for (const href of runtime.styles) {
+            try { host.unloadStyle?.(entry.descriptor.id, href); } catch (err) { console.error(`[工作台基座:${entry.descriptor.id}] 卸载样式失败`, err); }
+        }
+        runtime.styles.length = 0;
+
         if (runtime.instance?.unmount) {
             try { await runtime.instance.unmount(); } catch (err) { console.error(`[工作台基座:${entry.descriptor.id}] unmount 失败`, err); }
         }
@@ -128,6 +139,8 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
             listeners: [],
             tools: [],
             interceptors: [],
+            panels: [],
+            styles: [],
             timers: new Set(),
             intervals: new Set(),
             instance: null,
@@ -192,6 +205,16 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
                 interceptors.push(token);
                 sortInterceptors();
                 runtime.interceptors.push(token);
+            },
+            mountPanel: (element) => {
+                if (!isEpochCurrent() || !element) return;
+                if (!runtime.panels.includes(element)) runtime.panels.push(element);
+                host.mountPanel?.(id, element);
+            },
+            loadStyle: (href) => {
+                if (!isEpochCurrent() || !href) return;
+                if (!runtime.styles.includes(href)) runtime.styles.push(href);
+                host.loadStyle?.(id, href);
             },
             setTimeout: (fn, ms) => {
                 if (!isEpochCurrent()) return null;

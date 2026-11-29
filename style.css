@@ -50,3 +50,9 @@
 #worldbook-workbench .wbw-module-error {
     color: var(--warning, #e59866);
 }
+#worldbook-workbench #rcb-container {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+

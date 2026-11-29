@@ -8,6 +8,7 @@ import { runWorkTurn } from './work-turn.js';
 const ID = 'worldbook_workbench';
 const INTERCEPTOR = 'worldbookWorkbench_interceptGeneration';
 let root;
+let hostStage;
 let menuEntry;
 let openPopup;
 let kernel;
@@ -87,6 +88,31 @@ function createKernelInstance() {
             offEvent: (event, handler) => c.eventSource.removeListener(event, handler),
             registerFunctionTool: tool => ctx().registerFunctionTool(tool),
             unregisterFunctionTool: name => ctx().unregisterFunctionTool(name),
+            mountPanel: (_id, elNode) => {
+                const slots = root?.querySelector('[data-module-slots]');
+                if (slots && elNode && elNode.parentElement !== slots) slots.append(elNode);
+            },
+            unmountPanel: (_id, elNode) => {
+                elNode?.remove();
+            },
+            loadStyle: (id, href) => {
+                if (typeof document === 'undefined') return;
+                const existing = [...document.head.querySelectorAll(`link[data-wbw-module-css="${id}"]`)].some(
+                    link => link.getAttribute('href') === href || link.href === href,
+                );
+                if (existing) return;
+                const link = document.createElement('link');
+                link.rel = 'stylesheet';
+                link.href = href;
+                link.dataset.wbwModuleCss = id;
+                document.head.appendChild(link);
+            },
+            unloadStyle: (id, href) => {
+                if (typeof document === 'undefined') return;
+                for (const link of document.head.querySelectorAll(`link[data-wbw-module-css="${id}"]`)) {
+                    if (!href || link.getAttribute('href') === href || link.href === href) link.remove();
+                }
+            },
             worldbook,
             runWorkTurn,
             hostApis,
@@ -103,6 +129,14 @@ function createKernelInstance() {
         description: '搜索、读取、修改或新建世界书条目，支持两楼工作模式、审批确认与撤销。',
         defaultEnabled: true,
         load: () => import('./modules/worldbook-editor/index.js'),
+    });
+
+    instance.registerModule({
+        id: 'role_card_batch',
+        title: '角色卡批量生成',
+        description: '按名单同楼层逐条写卡、已完成名录去重、暂移队列与作品图片库匹配。',
+        defaultEnabled: false,
+        load: () => import('./modules/role-card-batch/index.js'),
     });
 
     return instance;
@@ -179,6 +213,9 @@ async function showWorkbench() {
     try { await popup.show(); }
     finally {
         if (openPopup === popup) openPopup = undefined;
+        if (hostStage && root && root.parentElement !== hostStage) {
+            hostStage.appendChild(root);
+        }
         for (const { instance } of kernel.getActiveInstances()) {
             try { instance.onPopupClose?.(); } catch {}
         }
@@ -206,6 +243,11 @@ function mount() {
     });
     menu.prepend(menuEntry);
 
+    hostStage = el('div');
+    hostStage.id = 'wbw-host-stage';
+    hostStage.hidden = true;
+    document.body.appendChild(hostStage);
+
     root = el('div');
     root.id = 'worldbook-workbench';
     root.innerHTML = `<h3>世界书协作工作台</h3>
@@ -214,6 +256,7 @@ function mount() {
             <div data-module-list class="wbw-module-list"></div>
         </details>
         <div data-module-slots class="wbw-module-slots"></div>`;
+    hostStage.appendChild(root);
     renderKernelUI();
 }
 
@@ -228,20 +271,27 @@ export async function activate() {
     }
     kernel = createKernelInstance();
     globalThis[INTERCEPTOR] = (chat, contextSize, abort, type) => kernel.dispatchInterceptor(chat, contextSize, abort, type);
-    await kernel.start();
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, { once: true });
-    else mount();
+    const boot = async () => {
+        if (!kernel) return;
+        mount();
+        await kernel.start();
+        renderKernelUI();
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { void boot(); }, { once: true });
+    else await boot();
 }
 
 export async function disable() {
     const activeKernel = kernel;
     kernel = undefined;
     if (globalThis[INTERCEPTOR]) delete globalThis[INTERCEPTOR];
-    document.removeEventListener('DOMContentLoaded', mount);
     if (activeKernel) await activeKernel.stop();
     if (openPopup) void openPopup.completeCancelled();
     menuEntry?.remove();
     menuEntry = undefined;
     root?.remove();
     root = null;
+    hostStage?.remove();
+    hostStage = undefined;
+    for (const link of document.head.querySelectorAll('link[data-wbw-module-css]')) link.remove();
 }

@@ -1,0 +1,1393 @@
+/* ============================================
+   Novel Auto Generator - 样式表
+   ============================================ */
+
+#rcb-container {
+    margin-top: 10px;
+}
+
+.rcb-section {
+    background: var(--SmartThemeBlurTintColor);
+    border-radius: 8px;
+    padding: 12px;
+    margin-bottom: 10px;
+}
+
+/* ============================================
+   状态面板
+   ============================================ */
+
+.rcb-status-panel {
+    text-align: center;
+}
+
+.rcb-status-badge {
+    display: inline-block;
+    padding: 6px 16px;
+    border-radius: 20px;
+    font-weight: bold;
+    font-size: 14px;
+    margin-bottom: 10px;
+}
+
+.rcb-status-badge.stopped {
+    background: rgba(150, 150, 150, 0.3);
+    color: #aaa;
+}
+
+.rcb-status-badge.running {
+    background: rgba(76, 175, 80, 0.3);
+    color: #4caf50;
+    animation: pulse 1.5s infinite;
+}
+
+.rcb-status-badge.paused {
+    background: rgba(255, 193, 7, 0.3);
+    color: #ffc107;
+}
+
+@keyframes pulse {
+    0%,
+    100% {
+        opacity: 1;
+    }
+    50% {
+        opacity: 0.7;
+    }
+}
+
+.rcb-progress-container {
+    margin: 10px 0;
+}
+
+.rcb-progress-bar {
+    width: 100%;
+    height: 20px;
+    background: rgba(0, 0, 0, 0.3);
+    border-radius: 10px;
+    overflow: hidden;
+}
+
+.rcb-progress-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #4caf50, #8bc34a);
+    border-radius: 10px;
+    transition: width 0.5s;
+}
+
+.rcb-progress-text {
+    margin-top: 5px;
+    font-size: 13px;
+    text-align: center;
+}
+
+.rcb-stats-row {
+    display: flex;
+    justify-content: center;
+    gap: 15px;
+    margin-top: 8px;
+    font-size: 12px;
+    opacity: 0.8;
+}
+
+/* ============================================
+   按钮
+   ============================================ */
+
+.rcb-controls {
+    padding: 8px;
+}
+
+.rcb-btn-row {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 6px;
+}
+
+.rcb-btn-row:last-child {
+    margin-bottom: 0;
+}
+
+.rcb-btn-row .menu_button {
+    flex: 1;
+    justify-content: center;
+    padding: 8px 4px;
+    font-size: 12px;
+}
+
+.rcb-btn-row .menu_button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* ============================================
+   设置项
+   ============================================ */
+
+.rcb-setting-item {
+    margin-bottom: 12px;
+}
+
+.rcb-setting-item > label {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 12px;
+    opacity: 0.9;
+}
+
+.rcb-setting-item input[type='text'],
+.rcb-setting-item input[type='number'],
+.rcb-setting-item textarea,
+.rcb-setting-item select,
+.rcb-role-checklist input[type='search'] {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.2);
+    color: #fff;
+    font-size: 13px;
+    box-sizing: border-box;
+}
+
+.rcb-setting-item input:focus,
+.rcb-role-checklist input[type='search']:focus,
+.rcb-setting-item textarea:focus,
+.rcb-setting-item select:focus {
+    outline: none;
+    border-color: #8bc34a;
+}
+
+.rcb-setting-item input:disabled,
+.rcb-setting-item textarea:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.rcb-setting-item textarea {
+    resize: vertical;
+    min-height: 50px;
+}
+
+.rcb-setting-item select option {
+    background: #2a2a2a;
+    color: #fff;
+}
+
+.rcb-setting-row {
+    display: flex;
+    gap: 10px;
+}
+
+.rcb-setting-row .rcb-setting-item {
+    flex: 1;
+}
+
+.rcb-hint {
+    font-size: 11px;
+    opacity: 0.6;
+    font-weight: normal;
+}
+
+/* ============================================
+   复选框
+   ============================================ */
+
+.rcb-checkbox-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 12px 0;
+}
+
+.rcb-checkbox-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 13px;
+    padding: 6px 0;
+}
+
+.rcb-checkbox-label input[type='checkbox'] {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    cursor: pointer;
+    accent-color: #8bc34a;
+}
+
+.rcb-checkbox-label span {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+/* ============================================
+   楼层信息
+   ============================================ */
+
+.rcb-floor-info {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+    padding: 8px 12px;
+    background: rgba(0, 0, 0, 0.2);
+    border-radius: 6px;
+    font-size: 13px;
+}
+
+.menu_button_icon {
+    padding: 4px 8px;
+    font-size: 12px;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.menu_button_icon:hover {
+    background: rgba(255, 255, 255, 0.2);
+}
+
+#rcb-floor-inputs.disabled {
+    opacity: 0.5;
+    pointer-events: none;
+}
+
+#rcb-floor-inputs.disabled input {
+    background-color: rgba(0, 0, 0, 0.3);
+}
+
+/* ============================================
+   预览区域
+   ============================================ */
+
+.rcb-extract-preview {
+    margin-top: 12px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.rcb-preview-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 12px;
+    background: rgba(0, 0, 0, 0.2);
+    border-bottom: 1px solid var(--SmartThemeBorderColor);
+    font-size: 12px;
+    font-weight: bold;
+}
+
+.rcb-preview-box {
+    padding: 10px;
+    max-height: 150px;
+    overflow-y: auto;
+    font-size: 12px;
+    line-height: 1.5;
+    background: rgba(0, 0, 0, 0.1);
+}
+
+.rcb-preview-source {
+    font-size: 11px;
+    opacity: 0.7;
+    margin-bottom: 6px;
+}
+
+.rcb-preview-raw {
+    padding: 8px;
+    background: rgba(0, 0, 0, 0.2);
+    border-radius: 4px;
+    font-size: 11px;
+    max-height: 60px;
+    overflow: auto;
+    margin-bottom: 8px;
+    opacity: 0.7;
+    word-break: break-all;
+}
+
+.rcb-preview-text {
+    padding: 8px;
+    background: rgba(0, 0, 0, 0.2);
+    border-radius: 4px;
+    margin-top: 6px;
+    word-break: break-word;
+    white-space: pre-wrap;
+    max-height: 100px;
+    overflow-y: auto;
+}
+
+.rcb-preview-success {
+    color: #8bc34a;
+}
+.rcb-preview-warning {
+    color: #ffc107;
+}
+.rcb-preview-info {
+    color: #64b5f6;
+}
+
+/* ============================================
+   面板折叠
+   ============================================ */
+
+.rcb-panel-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    cursor: pointer;
+    margin: -12px -12px 12px -12px;
+    padding: 10px 12px;
+    background: rgba(0, 0, 0, 0.15);
+    border-radius: 8px 8px 0 0;
+    user-select: none;
+}
+
+.rcb-panel-title {
+    font-weight: bold;
+    font-size: 13px;
+}
+
+.rcb-panel-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.rcb-help-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.1);
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 0.2s;
+    position: relative;
+    z-index: 10;
+}
+
+.rcb-help-btn:hover,
+.rcb-help-btn:active {
+    background: rgba(139, 195, 74, 0.3);
+    transform: scale(1.1);
+}
+
+.rcb-collapse-icon {
+    font-size: 10px;
+    transition: transform 0.2s;
+    opacity: 0.7;
+}
+
+.rcb-collapsible.collapsed .rcb-collapse-icon {
+    transform: rotate(-90deg);
+}
+
+.rcb-collapsible.collapsed .rcb-panel-content {
+    display: none;
+}
+
+.rcb-collapsible.collapsed .rcb-panel-header {
+    margin-bottom: -12px;
+    border-radius: 8px;
+}
+
+.rcb-panel-content {
+    animation: slideDown 0.2s ease;
+}
+
+@keyframes slideDown {
+    from {
+        opacity: 0;
+        transform: translateY(-10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* ============================================
+   高级设置 - 模块化样式
+   ============================================ */
+
+.rcb-module {
+    background: rgba(0, 0, 0, 0.2);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 8px;
+    margin-bottom: 12px;
+    overflow: hidden;
+}
+
+.rcb-module:last-of-type {
+    margin-bottom: 0;
+}
+
+.rcb-module-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    background: rgba(0, 0, 0, 0.3);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.rcb-module-icon {
+    font-size: 16px;
+}
+
+.rcb-module-title {
+    font-weight: bold;
+    font-size: 13px;
+}
+
+.rcb-module-body {
+    padding: 12px;
+}
+
+.rcb-module-desc {
+    font-size: 11px;
+    opacity: 0.6;
+    margin-bottom: 12px;
+    line-height: 1.4;
+}
+
+/* 不同模块的强调色 */
+.rcb-module-send {
+    border-left: 3px solid #64b5f6;
+}
+
+.rcb-module-send .rcb-module-header {
+    background: rgba(100, 181, 246, 0.1);
+}
+
+.rcb-module-reply {
+    border-left: 3px solid #81c784;
+}
+
+.rcb-module-reply .rcb-module-header {
+    background: rgba(129, 199, 132, 0.1);
+}
+
+.rcb-module-control {
+    border-left: 3px solid #ffb74d;
+}
+
+.rcb-module-control .rcb-module-header {
+    background: rgba(255, 183, 77, 0.1);
+}
+
+/* 模块内的设置项间距调整 */
+.rcb-module-body .rcb-setting-item {
+    margin-bottom: 10px;
+}
+
+.rcb-module-body .rcb-setting-item:last-child {
+    margin-bottom: 0;
+}
+
+.rcb-module-body .rcb-checkbox-group {
+    margin: 10px 0;
+}
+
+.rcb-module-body .rcb-setting-row {
+    margin-bottom: 10px;
+}
+
+/* 禁用状态 */
+#rcb-send-toast-settings.disabled,
+#rcb-reply-toast-settings.disabled {
+    opacity: 0.5;
+    pointer-events: none;
+}
+
+#rcb-send-toast-settings.disabled input,
+#rcb-reply-toast-settings.disabled input {
+    background-color: rgba(0, 0, 0, 0.3);
+}
+
+/* 调试提示 */
+.rcb-debug-hint {
+    margin-top: 15px;
+    font-size: 11px;
+    opacity: 0.5;
+    text-align: center;
+    padding-top: 12px;
+    border-top: 1px dashed rgba(255, 255, 255, 0.1);
+}
+
+.rcb-debug-hint code {
+    background: rgba(0, 0, 0, 0.3);
+    padding: 2px 6px;
+    border-radius: 4px;
+}
+
+/* ============================================
+   帮助弹窗
+   ============================================ */
+
+.rcb-modal-container {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    z-index: 99999 !important;
+    padding: 20px;
+    box-sizing: border-box;
+    background: rgba(0, 0, 0, 0.85);
+    /* 修复 transform 上下文问题 */
+    transform: translateZ(0);
+    isolation: isolate;
+}
+
+.rcb-modal {
+    background: var(--SmartThemeBlurTintColor, #1e1e2e);
+    border: 1px solid var(--SmartThemeBorderColor, #555);
+    border-radius: 12px;
+    width: 100%;
+    max-width: 460px;
+    max-height: calc(100vh - 80px);
+    max-height: calc(100dvh - 80px);
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+    animation: nagModalAppear 0.2s ease;
+    pointer-events: auto;
+    overflow: hidden;
+}
+
+@keyframes nagModalAppear {
+    from {
+        opacity: 0;
+        transform: scale(0.95) translateY(-10px);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1) translateY(0);
+    }
+}
+
+.rcb-modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, #444);
+    background: rgba(0, 0, 0, 0.2);
+    border-radius: 12px 12px 0 0;
+    flex-shrink: 0;
+    gap: 12px;
+}
+
+.rcb-modal-title {
+    font-weight: bold;
+    font-size: 14px;
+    color: #8bc34a;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.rcb-modal-close {
+    background: rgba(255, 255, 255, 0.1);
+    border: none;
+    color: #fff;
+    font-size: 16px;
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s;
+    flex-shrink: 0;
+}
+
+.rcb-modal-close:hover {
+    background: rgba(255, 100, 100, 0.3);
+    color: #ff6b6b;
+}
+
+.rcb-modal-close:active {
+    background: rgba(255, 100, 100, 0.5);
+    transform: scale(0.95);
+}
+
+.rcb-modal-body {
+    padding: 16px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    font-size: 13px;
+    line-height: 1.7;
+    flex: 1;
+    min-height: 0;
+    -webkit-overflow-scrolling: touch;
+}
+
+.rcb-modal-body h4 {
+    margin: 16px 0 8px 0;
+    color: #64b5f6;
+    font-size: 13px;
+}
+
+.rcb-modal-body h4:first-child {
+    margin-top: 0;
+}
+
+.rcb-modal-body p {
+    margin: 8px 0;
+}
+
+.rcb-modal-body ul,
+.rcb-modal-body ol {
+    margin: 8px 0;
+    padding-left: 20px;
+}
+
+.rcb-modal-body li {
+    margin: 4px 0;
+}
+
+.rcb-modal-body pre {
+    background: rgba(0, 0, 0, 0.3);
+    padding: 10px;
+    border-radius: 6px;
+    overflow-x: auto;
+    font-size: 12px;
+    margin: 8px 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.rcb-modal-body code {
+    background: rgba(0, 0, 0, 0.3);
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 12px;
+}
+
+/* 移动端适配 */
+@media (max-width: 600px) {
+    .rcb-modal-container {
+        padding: 16px;
+    }
+
+    .rcb-modal {
+        max-height: calc(100vh - 60px);
+        max-height: calc(100dvh - 60px);
+    }
+
+    .rcb-modal-header {
+        padding: 10px 14px;
+    }
+
+    .rcb-modal-title {
+        font-size: 13px;
+    }
+
+    .rcb-modal-close {
+        width: 36px;
+        height: 36px;
+        font-size: 18px;
+    }
+
+    .rcb-modal-body {
+        padding: 14px;
+        font-size: 14px;
+    }
+}
+
+/* ============================================
+   响应式布局
+   ============================================ */
+
+@media (max-width: 500px) {
+    .rcb-setting-row {
+        flex-direction: column;
+        gap: 0;
+    }
+
+    .rcb-btn-row {
+        flex-wrap: wrap;
+    }
+
+    .rcb-btn-row .menu_button {
+        min-width: calc(50% - 3px);
+    }
+
+    .rcb-module-body .rcb-setting-row {
+        flex-direction: column;
+        gap: 0;
+    }
+}
+
+/* 单个角色重生成，沿用酒馆消息工具栏。 */
+#chat .mes_buttons .rcb-reroll-role,
+#chat .mes_buttons .rcb-preview-action {
+    font-size: 0.75em;
+    line-height: 1.2;
+    white-space: nowrap;
+    margin: 0 2px;
+    padding: 3px 6px;
+}
+
+#chat .mes_buttons:has(.rcb-preview-action) {
+    flex-wrap: wrap;
+    overflow-x: visible;
+}
+.rcb-role-status-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.rcb-queue-drag {
+    touch-action: none;
+    cursor: grab;
+}
+
+.rcb-queue-drag.rcb-drag-active {
+    cursor: grabbing;
+    outline: 2px solid #8bc34a;
+}
+
+.rcb-role-status-row {
+    flex-wrap: nowrap;
+}
+
+.rcb-role-status-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.rcb-role-row-controls:empty {
+    display: none;
+}
+
+.rcb-role-row-controls {
+    display: inline-flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.rcb-role-row-controls .menu_button {
+    width: auto;
+    min-width: 0;
+    margin: 0;
+    padding: 3px 7px;
+    font-size: 12px;
+    line-height: 1.3;
+    white-space: nowrap;
+}
+
+.rcb-mode-switch {
+    margin-bottom: 6px;
+}
+
+.rcb-mode-switch .menu_button.is-active,
+#rcb-role-sort-toggle.is-active {
+    border-color: #8bc34a;
+    background: rgba(139, 195, 74, 0.22);
+    color: #fff;
+    font-weight: 600;
+}
+
+/* 聊天楼层底栏（挂在 #send_form 内、与酒馆快速回复栏 #qr--bar 同区域，独立不被 QR 重绘清除） */
+#rcb-chat-bar {
+    order: 2;
+    width: 100%;
+    max-width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: nowrap;
+    gap: 6px;
+    padding: 4px 6px 2px;
+    box-sizing: border-box;
+}
+
+#rcb-chat-bar[hidden] {
+    display: none;
+}
+
+#rcb-chat-bar .menu_button {
+    width: auto;
+    max-width: 100%;
+    margin: 0;
+    padding: 4px 10px;
+    font-size: 13px;
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#rcb-chat-next {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+#rcb-chat-park,
+#rcb-chat-stop {
+    flex: 0 0 auto;
+}
+
+.rcb-role-image-slot {
+    display: inline-flex;
+    flex: 0 0 auto;
+    margin-left: auto;
+}
+
+.rcb-role-image-slot:empty {
+    display: none;
+}
+
+.rcb-role-image-library-controls {
+    margin: 6px 0 10px;
+}
+
+/* 从清单添加到名单：手机上整行可点，列表限高滚动 */
+.rcb-role-checklist {
+    margin: 6px 0;
+    padding: 8px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.15);
+}
+
+.rcb-role-checklist[hidden] {
+    display: none;
+}
+
+.rcb-role-checklist input[type='search'] {
+    margin: 0 0 6px;
+}
+
+.rcb-role-image-library-controls > small,
+.rcb-role-checklist > small {
+    display: block;
+    margin: 4px 0;
+}
+
+.rcb-role-checklist-actions {
+    flex-wrap: wrap;
+}
+
+.rcb-role-checklist-list {
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.15);
+    height: min(40vh, 260px);
+    min-height: 100px;
+    max-height: 75vh;
+    resize: vertical;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+}
+
+.rcb-role-checklist-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 36px;
+    padding: 4px 8px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.rcb-role-checklist-row:last-child {
+    border-bottom: none;
+}
+
+.rcb-role-checklist-row:hover {
+    background: rgba(255, 255, 255, 0.05);
+}
+
+.rcb-role-checklist-row input {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    cursor: pointer;
+    accent-color: #8bc34a;
+}
+
+.rcb-role-checklist-name {
+    flex: 1;
+    overflow-wrap: anywhere;
+}
+
+/* 小标签沿用状态徽章的配色：灰＝无图，绿＝有图 */
+.rcb-role-checklist-tag {
+    flex: none;
+    padding: 1px 8px;
+    border-radius: 10px;
+    background: rgba(150, 150, 150, 0.2);
+    color: #aaa;
+    font-size: 11px;
+}
+
+.rcb-role-checklist-row.has-image .rcb-role-checklist-tag {
+    background: rgba(139, 195, 74, 0.2);
+    color: #8bc34a;
+}
+
+.rcb-role-checklist-row.is-in-roster {
+    cursor: default;
+    opacity: 0.5;
+}
+
+.rcb-role-checklist-row.is-in-roster:hover {
+    background: none;
+}
+
+.rcb-role-checklist-row.is-in-roster input {
+    cursor: default;
+}
+
+.rcb-role-checklist-skins {
+    margin-top: 6px;
+}
+
+.rcb-role-checklist-skins > summary {
+    min-height: 32px;
+    line-height: 32px;
+    font-size: 13px;
+    font-weight: bold;
+    cursor: pointer;
+    user-select: none;
+}
+
+/* One fixed-size slot at the right of each row: thumbnail = has image, empty dashed box = no image. */
+.rcb-role-thumb {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 40px;
+    height: 40px;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.5));
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.2);
+    cursor: pointer;
+}
+
+.rcb-role-thumb img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: top center;
+    pointer-events: none;
+}
+
+/* 中性灰虚线：酒馆默认边框色是半透明黑，在深色主题上看不见 */
+.rcb-role-thumb.is-empty {
+    border: 1px dashed rgba(150, 150, 150, 0.8);
+    background: transparent;
+    cursor: help;
+    font-size: 0.9em;
+}
+
+.rcb-role-thumb.is-ambiguous {
+    border-color: #ffc107;
+    color: #ffc107;
+    opacity: 0.9;
+}
+
+.rcb-role-thumb.is-disabled img {
+    filter: grayscale(1);
+    opacity: 0.35;
+}
+
+.rcb-role-thumb.is-disabled::after {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    content: '⊘';
+    font-size: 1.4em;
+}
+
+/* 全屏看图 / Full-screen viewer.
+   用原生 <dialog> 提进浏览器顶层（top layer）：酒馆在 html 上设了
+   -webkit-transform: translateZ(0) 和 -webkit-perspective: 1000，
+   这两个属性都会让 html 成为 position:fixed 的包含块，固定定位不再贴住视口，
+   弹层会被"甩"到屏幕外、尺寸也跟着文档走。top layer 不受任何祖先的
+   transform / overflow / z-index 影响，是唯一稳定的做法。 */
+.rcb-role-image-preview-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 100000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    /* 覆盖 <dialog> 的 UA 默认样式 */
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 8px;
+    border: 0;
+    background: rgba(0, 0, 0, 0.85);
+    overscroll-behavior: contain;
+}
+
+.rcb-role-image-preview-layer[hidden] {
+    display: none;
+}
+
+.rcb-role-image-preview-layer:not([open]) {
+    display: none;
+}
+
+.rcb-role-image-preview-layer[open] {
+    display: flex;
+}
+
+.rcb-role-image-preview-layer::backdrop {
+    background: rgba(0, 0, 0, 0.85);
+}
+
+.rcb-role-image-preview-dialog {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    gap: 8px;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+}
+
+/* 图片只占剩下的高度，object-fit 保证它永远完整落在屏幕内 */
+.rcb-role-image-preview-dialog > img {
+    display: block;
+    flex: 1 1 0;
+    width: auto;
+    height: auto;
+    min-width: 0;
+    min-height: 0;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    margin: 0 auto;
+}
+
+.rcb-role-image-preview-layer.is-disabled .rcb-role-image-preview-dialog > img {
+    opacity: 0.5;
+}
+
+/* 底部信息条与关闭按钮沿用插件弹窗（.rcb-modal）的底色、边框和关闭按钮样式 */
+.rcb-role-image-preview-bar {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    gap: 8px;
+    max-width: 100%;
+    padding: 6px 10px;
+    border: 1px solid var(--SmartThemeBorderColor, #555);
+    border-radius: 8px;
+    background: var(--SmartThemeBlurTintColor, #1e1e2e);
+    color: var(--SmartThemeBodyColor, #fff);
+    font-size: 13px;
+}
+
+.rcb-role-image-preview-caption {
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.rcb-role-image-preview-bar .menu_button {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 6px 10px;
+    font-size: 12px;
+    /* 少了 nowrap，横向放不下时按钮会被压成一列竖排文字 */
+    white-space: nowrap;
+}
+
+.rcb-role-image-preview-close {
+    position: absolute;
+    z-index: 1;
+    top: 4px;
+    right: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 1px solid var(--SmartThemeBorderColor, #555);
+    border-radius: 6px;
+    color: #fff;
+    background: var(--SmartThemeBlurTintColor, #1e1e2e);
+    font-size: 16px;
+    cursor: pointer;
+    transition: all 0.2s;
+}
+
+.rcb-role-image-preview-close:hover {
+    background: rgba(255, 100, 100, 0.3);
+    color: #ff6b6b;
+}
+
+@media (max-width: 600px) {
+    .rcb-role-image-preview-layer {
+        padding: 4px;
+        padding-top: max(4px, env(safe-area-inset-top));
+        padding-bottom: max(4px, env(safe-area-inset-bottom));
+    }
+
+    .rcb-role-image-preview-bar {
+        width: 100%;
+        padding: 6px 8px;
+    }
+
+    /* 手机一行放不下「名单名 → 图片名 + 按钮」：让按钮独占一行，
+       既不会被压成竖排，也给手指留出足够点击高度 */
+    .rcb-role-image-preview-caption {
+        flex: 1 1 100%;
+        font-size: 12px;
+    }
+
+    .rcb-role-image-preview-bar .menu_button {
+        flex: 1 1 auto;
+        min-height: 40px;
+    }
+
+    .rcb-role-image-preview-close {
+        width: 40px;
+        height: 40px;
+        font-size: 18px;
+    }
+}
+
+.rcb-role-correction-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.rcb-role-correction-actions button {
+    margin: 0;
+    padding: 3px 6px;
+}
+.rcb-role-comparison p {
+    text-align: left;
+}
+.rcb-comparison-versions {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+}
+.rcb-comparison-versions details {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+}
+.rcb-comparison-versions pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 45vh;
+    overflow: auto;
+}
+@media (max-width: 600px) {
+    .rcb-comparison-versions {
+        flex-direction: column;
+    }
+    .rcb-comparison-versions details {
+        width: 100%;
+    }
+}
+.rcb-merge-block {
+    border: 1px solid var(--SmartThemeBorderColor);
+    margin: 8px 0;
+    padding: 8px;
+    text-align: left;
+}
+.rcb-merge-block label {
+    display: block;
+    margin: 6px 0;
+    padding: 8px;
+    border-radius: 5px;
+}
+.rcb-merge-block pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    margin: 4px 0;
+}
+.rcb-merge-output {
+    width: 100%;
+    box-sizing: border-box;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    text-align: left;
+}
+.rcb-merge-toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px;
+    background: var(--SmartThemeBlurTintColor, #222);
+}
+.rcb-merge-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    width: 100%;
+    align-items: center;
+}
+.rcb-merge-actions .menu_button {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: max-content;
+    max-width: 100%;
+    white-space: nowrap;
+}
+.rcb-role-comparison [hidden] {
+    display: none !important;
+}
+.rcb-merge-status {
+    margin: 4px 0;
+    font-size: 0.85em;
+}
+.rcb-merge-original {
+    background: rgba(180, 50, 50, 0.18);
+}
+.rcb-merge-candidate {
+    background: rgba(40, 150, 90, 0.18);
+}
+.rcb-merge-context {
+    opacity: 0.7;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+    .popup.rcb-compare-dialog {
+        width: 100dvw;
+        max-width: 100dvw;
+        height: 100dvh;
+        max-height: 100dvh;
+        margin: 0;
+        padding: 4px;
+        border-radius: 0;
+    }
+    .popup.rcb-compare-dialog .popup-content {
+        padding: 0 4px;
+    }
+}
+
+/* ============================================
+   🗂️ 已完成角色名录
+   ============================================ */
+
+.rcb-archive-list {
+    height: 220px;
+    min-height: 100px;
+    max-height: 75vh;
+    resize: vertical;
+    overflow-y: auto;
+    margin: 6px 0;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.15);
+}
+
+.rcb-archive-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.rcb-archive-row:last-child {
+    border-bottom: none;
+}
+
+.rcb-archive-name {
+    flex: 1;
+    overflow-wrap: anywhere;
+    font-size: 0.92em;
+}
+
+.rcb-archive-row .rcb-archive-remove {
+    flex: none;
+    padding: 0 8px;
+    font-size: 0.85em;
+}
+
+/* 失败原因标记：点一下用提示条显示完整错误 */
+.rcb-role-failure {
+    color: #e74c3c;
+    cursor: pointer;
+}
+
+/* 角色名单列表的容器与行（与上方角色名单输入框一致，支持右下角上下拖拽调整高度） */
+.ttw-memory-queue {
+    height: 220px;
+    min-height: 100px;
+    max-height: 75vh;
+    resize: vertical;
+    overflow-y: auto;
+}
+
+#rcb-parked-list.ttw-memory-queue {
+    height: 160px;
+    min-height: 80px;
+}
+
+.ttw-memory-item {
+    padding: 8px 12px;
+    background: rgba(0, 0, 0, 0.2);
+    border-radius: 4px;
+    margin-bottom: 6px;
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    transition: background 0.2s;
+}
+
+.ttw-memory-item:hover {
+    background: rgba(0, 0, 0, 0.4);
+}
