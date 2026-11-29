@@ -1,105 +1,48 @@
 import { chat_completion_sources, createGenerationParameters, getChatCompletionModel, oai_settings } from '/scripts/openai.js';
 import { ToolManager } from '/scripts/tool-calling.js';
 import { createWorldInfoEntry } from '/scripts/world-info.js'; // SillyTavern 1.19.0 host API
-import { makeWorkbench } from './core.js';
+import { createWorkbenchKernel } from './core/kernel.js';
+import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const STORAGE = 'worldbook_workbench_v1';
-const TOOL_NAMES = ['worldbook_workbench_search', 'worldbook_workbench_read', 'worldbook_workbench_write'];
+const INTERCEPTOR = 'worldbookWorkbench_interceptGeneration';
 let root;
 let menuEntry;
 let openPopup;
-let entryLoad;
-let app;
-let active = false;
-let pendingMessage;
-let running;
-const INTERCEPTOR = 'worldbookWorkbench_interceptGeneration';
-const WORK_RECORD = 'worldbook_workbench_mode';
+let kernel;
+
 const ctx = () => SillyTavern.getContext();
+
 const settings = () => {
     const all = ctx().extensionSettings;
     all[ID] ??= { enabled: false, book: '', mode: 'direct' };
     return all[ID];
 };
-function loadState() {
-    const raw = localStorage.getItem(STORAGE);
-    if (!raw) return { drafts: [], history: [] };
-    const data = JSON.parse(raw);
-    if (!Array.isArray(data.drafts) || !Array.isArray(data.history)) throw new Error('本地记录格式无效，请先备份浏览器数据。');
-    return data;
-}
-function saveState(data) { localStorage.setItem(STORAGE, JSON.stringify(data)); }
-async function readBook(name) {
-    const response = await fetch('/api/worldinfo/get', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ name }), cache: 'no-store' });
-    if (!response.ok) throw new Error(`读取世界书失败（${response.status}）。`);
-    return await response.json();
-}
-async function saveBook(name, book) {
-    // Host save updates its cache and emits WORLDINFO_UPDATED. The caller rereads from the server.
-    await ctx().saveWorldInfo(name, book, true);
-}
-function notice(message, error = false) {
-    if (root) root.querySelector('[data-status]').textContent = message;
-    if (error) console.error('[世界书协作工作台]', message);
-}
+
 function el(tag, text, className) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
     if (className) node.className = className;
     return node;
 }
-function button(label, action) {
-    const node = el('button', label, 'menu_button');
-    node.type = 'button';
-    node.addEventListener('click', async () => {
-        node.disabled = true;
-        try { await action(); } catch (error) { notice(error.message, true); }
-        finally { node.disabled = false; }
+
+async function readBook(name) {
+    const response = await fetch('/api/worldinfo/get', {
+        method: 'POST',
+        headers: ctx().getRequestHeaders(),
+        body: JSON.stringify({ name }),
+        cache: 'no-store',
     });
-    return node;
+    if (!response.ok) throw new Error(`读取世界书失败（${response.status}）。`);
+    return await response.json();
 }
-function workState(context = ctx()) {
-    const state = context.chatMetadata?.[WORK_RECORD];
-    return state && typeof state === 'object' && !Array.isArray(state) ? state : undefined;
+
+async function saveBook(name, book) {
+    await ctx().saveWorldInfo(name, book, true);
 }
-function supportsWorkMode(context) {
-    return Boolean(context.chatId && !context.groupId && context.chatMetadata && typeof context.saveReply === 'function'
-        && typeof context.saveChat === 'function');
-}
-function selectedTarget(book, context = ctx()) {
-    const target = workState(context)?.target;
-    return target?.book === book && Number.isSafeInteger(target.uid) ? target : undefined;
-}
-function renderWorkMode() {
-    if (!root) return;
-    const context = ctx();
-    const toggle = root.querySelector('[data-work-mode]');
-    toggle.disabled = !supportsWorkMode(context);
-    toggle.checked = Boolean(workState(context)?.enabled);
-    const output = root.querySelector('[data-work-log]');
-    const latest = workState(context)?.latest;
-    output.textContent = Array.isArray(latest?.steps) ? [latest.status, ...latest.steps].join('\n') : '暂无任务记录';
-}
-function rememberSentMessage(index) {
-    const context = ctx();
-    const message = context.chat[index];
-    pendingMessage = workState(context)?.enabled && message?.is_user ? message : undefined;
-}
-function stopWork() {
-    running?.abort();
-}
-function changeChat() {
-    pendingMessage = undefined;
-    stopWork();
-    renderWorkMode();
-    if (openPopup) void populateEntries();
-}
-async function requestWorkReply(messages, signal, api, model, toolNames) {
-    const { generate_data } = await createGenerationParameters(api, model, 'normal', structuredClone(messages));
-    generate_data.tools = generate_data.tools?.filter(tool => toolNames.includes(tool.function?.name));
-    if (generate_data.tools?.length !== toolNames.length) throw new Error('当前请求没有启用完整的工作台工具。');
+
+async function fetchChatCompletions(generate_data, signal) {
     const response = await fetch('/api/backends/chat-completions/generate', {
         method: 'POST',
         headers: ctx().getRequestHeaders(),
@@ -118,220 +61,132 @@ async function requestWorkReply(messages, signal, api, model, toolNames) {
     return data.choices[0].message;
 }
 
-async function interceptGeneration(_chat, _contextSize, abort, type) {
-    const context = ctx();
-    const state = workState(context);
-    const message = context.chat.findLast(item => item.is_user);
-    if (!active || !state?.enabled || !supportsWorkMode(context) || type !== 'normal' || !message || message !== pendingMessage) return;
-    pendingMessage = undefined;
-    abort(true);
-    if (running) {
-        notice('上一次世界书任务正在收尾，请稍后再发送。', true);
-        return;
-    }
+function createKernelInstance() {
+    const c = ctx();
+    const worldbook = createWorldbookService({
+        read: readBook,
+        save: saveBook,
+        createEntry: createWorldInfoEntry,
+        getNames: () => ctx().getWorldInfoNames(),
+    });
+    const hostApis = {
+        createWorldInfoEntry,
+        getOpenAIApi: () => structuredClone({ ...oai_settings, stream_openai: false, n: 1 }),
+        getChatCompletionModel,
+        isChatCompletionSourceSupported: source => [chat_completion_sources.OPENAI, chat_completion_sources.CUSTOM].includes(source),
+        isToolCallingSupported: (api, model) => ToolManager.isToolCallingSupported(api, model),
+        createGenerationParameters,
+        invokeFunctionTool: (name, args) => ToolManager.invokeFunctionTool(name, args),
+        fetchChatCompletions,
+        storage: globalThis.localStorage,
+    };
 
-    const controller = new AbortController();
-    running = controller;
-    const { signal } = controller;
-    const { chatId, characterId } = context;
-    const { enabled, book, mode } = settings();
-    const target = selectedTarget(book, context);
-    const toolNames = target ? TOOL_NAMES.slice(1) : TOOL_NAMES;
-    const belongsToChat = () => {
-        const current = ctx();
-        return active && current.chatId === chatId && current.characterId === characterId && !current.groupId
-            && current.chat.findLast(item => item.is_user) === message;
-    };
-    const assertScope = () => {
-        signal.throwIfAborted();
-        if (!belongsToChat() || !workState()?.enabled || !settings().enabled || settings().book !== book || settings().mode !== mode
-            || selectedTarget(book)?.uid !== target?.uid) {
-            throw new Error('聊天、世界书或工作方式已切换，已结束本次任务。');
-        }
-    };
-    const latest = state.latest = { status: '世界书任务进行中', steps: [] };
-    renderWorkMode();
-    let answer;
-    try {
-        if (!enabled || !book) throw new Error('请先启用聊天工具并选择一本世界书。');
-        if (!message.mes?.trim()) throw new Error('请输入文字指令。');
-        const api = structuredClone({ ...oai_settings, stream_openai: false, n: 1 });
-        const model = getChatCompletionModel(api);
-        const supported = [chat_completion_sources.OPENAI, chat_completion_sources.CUSTOM];
-        if (!supported.includes(api.chat_completion_source) || !ToolManager.isToolCallingSupported(api, model)) {
-            throw new Error('当前工作模式需要启用函数调用的 OpenAI 或自定义聊天补全连接。');
-        }
-        const maxToolRounds = Math.min(50, Math.max(1, Math.floor(Number(api.tool_call_recurse_limit) || 5)));
-        const entry = target ? await app.get(target.uid) : undefined;
-        assertScope();
-        if (entry) {
-            if ((entry.title || `条目 ${target.uid}`) !== target.title) throw new Error('选中的条目标题已变更，请重新选择。');
-            entry.uid = target.uid;
-            latest.steps.push('读取已选条目 · 完成');
-            renderWorkMode();
-        }
-        answer = await runWorkTurn({
-            instruction: message.mes, entry, maxToolRounds, signal,
-            request: async (messages, requestSignal) => {
-                assertScope();
-                return requestWorkReply(messages, requestSignal, api, model, toolNames);
-            },
-            invoke: async (name, args) => {
-                assertScope();
-                const index = TOOL_NAMES.indexOf(name);
-                if (!toolNames.includes(name)) return JSON.stringify({ error: '该工具不在本次工作台的授权范围。' });
-                if (target) {
-                    let parameters;
-                    try { parameters = typeof args === 'string' ? JSON.parse(args) : args; }
-                    catch { return JSON.stringify({ error: '工具参数无法解析。' }); }
-                    if (parameters?.uid !== target.uid) return JSON.stringify({ error: '本次只能读取或修改已选条目。' });
+    const instance = createWorkbenchKernel({
+        host: {
+            onEvent: (event, handler) => c.eventSource.on(event, handler),
+            offEvent: (event, handler) => c.eventSource.removeListener(event, handler),
+            registerFunctionTool: tool => ctx().registerFunctionTool(tool),
+            unregisterFunctionTool: name => ctx().unregisterFunctionTool(name),
+            worldbook,
+            runWorkTurn,
+            hostApis,
+            getContext: ctx,
+        },
+        getSettings: settings,
+        saveSettings: () => ctx().saveSettingsDebounced(),
+        onStateChange: () => renderKernelUI(),
+    });
+
+    instance.registerModule({
+        id: 'worldbook_editor',
+        title: '世界书协作编辑',
+        description: '搜索、读取、修改或新建世界书条目，支持两楼工作模式、审批确认与撤销。',
+        defaultEnabled: true,
+        load: () => import('./modules/worldbook-editor/index.js'),
+    });
+
+    return instance;
+}
+
+function formatModuleStatus(state) {
+    if (state.status === 'active') return '已启用';
+    if (state.status === 'loading') return '正在加载…';
+    if (state.status === 'error') return `异常已隔离：${state.lastError || '未知错误'}`;
+    return '已停用';
+}
+
+function renderKernelUI() {
+    if (!root || !kernel) return;
+    const states = kernel.getModuleStates();
+    const activeCount = states.filter(s => s.status === 'active').length;
+    const summary = root.querySelector('[data-module-summary]');
+    if (summary) summary.textContent = `功能模块（${activeCount}/${states.length} 已启用）`;
+
+    const listNode = root.querySelector('[data-module-list]');
+    if (listNode) {
+        listNode.replaceChildren();
+        for (const mod of states) {
+            const row = el('div', undefined, 'wbw-module-row');
+            const label = el('label', undefined, 'checkbox_label');
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.dataset.moduleToggle = mod.id;
+            checkbox.checked = mod.enabled;
+            checkbox.disabled = mod.status === 'loading';
+            checkbox.addEventListener('change', async () => {
+                checkbox.disabled = true;
+                try {
+                    await kernel.setModuleEnabled(mod.id, checkbox.checked);
+                } finally {
+                    checkbox.disabled = false;
                 }
-                const output = await ToolManager.invokeFunctionTool(name, args);
-                const labels = ['搜索世界书', '读取世界书条目', '提交世界书修改'];
-                const result = output instanceof Error ? { error: output.message } : JSON.parse(output);
-                latest.steps.push(`${labels[index]} · ${result.error ? `失败：${result.error}` : result.status ?? '完成'}`);
-                renderWorkMode();
-                return JSON.stringify(result);
-            },
-        });
-        assertScope();
-        latest.status = '世界书任务已结束';
-    } catch (error) {
-        latest.status = signal.aborted ? '世界书任务已停止' : `世界书任务中断：${error.message}`;
-        answer = latest.steps.length ? [latest.status, ...latest.steps].join('\n\n') : latest.status;
+            });
+            label.append(checkbox, el('span', mod.title));
+            const statusText = el('small', formatModuleStatus(mod), mod.status === 'error' ? 'wbw-module-error' : 'wbw-module-state');
+            row.append(label, statusText);
+            listNode.append(row);
+        }
     }
 
-    try {
-        if (belongsToChat()) {
-            await ctx().saveReply({ type: 'normal', getMessage: answer });
-            await ctx().saveChat();
+    const slotsNode = root.querySelector('[data-module-slots]');
+    if (slotsNode) {
+        const activeItems = kernel.getActiveInstances().filter(item => item.instance?.element);
+        const activeElements = activeItems.map(item => item.instance.element);
+        for (const child of [...slotsNode.children]) {
+            if (!activeElements.includes(child)) child.remove();
         }
-    } catch (error) {
-        notice('保存聊天结果时发生错误，请在工作台核对本次操作。', true);
-        console.error('[世界书协作工作台]', error);
-    } finally {
-        running = undefined;
-        renderWorkMode();
-    }
-}
-function renderRecords() {
-    if (!root) return;
-    const draftsNode = root.querySelector('[data-drafts]');
-    const historyNode = root.querySelector('[data-history]');
-    draftsNode.replaceChildren();
-    historyNode.replaceChildren();
-    let data;
-    try { data = loadState(); } catch (e) { notice(e.message, true); return; }
-    const book = settings().book;
-    const drafts = data.drafts.filter(d => d.book === book);
-    const history = data.history.filter(h => h.book === book);
-    draftsNode.closest('details').hidden = !drafts.length && settings().mode === 'direct';
-    if (!drafts.length) draftsNode.append(el('small', '暂无待确认修改'));
-    for (const draft of drafts) {
-        const details = el('details', undefined, 'wbw-record');
-        details.append(el('summary', `${draft.uid === null ? '新建' : '修改'}：${draft.title}`));
-        details.append(el('p', `理由：${draft.reason || '未提供'}`));
-        if (draft.before) {
-            details.append(el('strong', '修改前'));
-            details.append(el('pre', draft.before.content || '', 'wbw-content'));
-        } else details.append(el('p', `关键词：${draft.keys.join('、')}`));
-        details.append(el('strong', '修改后'));
-        details.append(el('pre', draft.content, 'wbw-content'));
-        details.append(button('确认并应用', async () => { const result = await app.apply(draft.id); notice(`${result.status}：${result.title}`); }));
-        details.append(button('丢弃', () => { app.discard(draft.id); notice('已丢弃待确认修改。'); }));
-        draftsNode.append(details);
-    }
-    if (!history.length) historyNode.append(el('small', '暂无修改记录'));
-    for (const item of history.slice(0, 30)) {
-        const details = el('details', undefined, 'wbw-record');
-        details.append(el('summary', `${item.title} · ${item.status} · ${new Date(item.created).toLocaleString()}`));
-        if (item.status === '已应用') {
-            details.append(button('撤销', async () => { await app.undo(item.id); notice('已撤销。'); }));
-            if (item === history[0]) details.open = true;
+        for (const item of activeItems) {
+            const elNode = item.instance.element;
+            if (elNode.parentElement !== slotsNode) {
+                slotsNode.append(elNode);
+                if (openPopup) {
+                    try { item.instance.onPopupOpen?.(); } catch (err) { console.error('[世界书协作工作台]', err); }
+                }
+            }
         }
-        details.append(el('p', `理由：${item.reason || '未提供'}`));
-        details.append(el('strong', '修改前'));
-        details.append(el('pre', item.before?.content ?? '（新建条目）', 'wbw-content'));
-        details.append(el('strong', '修改后'));
-        details.append(el('pre', item.after.content || '', 'wbw-content'));
-        historyNode.append(details);
     }
 }
-function populateBooks() {
-    const select = root.querySelector('[data-book]');
-    select.replaceChildren(new Option('请选择世界书', ''));
-    const names = ctx().getWorldInfoNames();
-    for (const name of names) select.add(new Option(name, name));
-    if (settings().book && !names.includes(settings().book)) select.add(new Option(`${settings().book}（未找到）`, settings().book));
-    select.value = settings().book || '';
-}
-async function populateEntries() {
-    if (!root) return;
-    const select = root.querySelector('[data-entry]');
-    const status = root.querySelector('[data-entry-status]');
-    const { book } = settings();
-    const context = ctx();
-    const request = entryLoad = Symbol();
-    const target = selectedTarget(book, context);
-    select.replaceChildren(new Option('由模型搜索条目', ''));
-    select.disabled = true;
-    status.textContent = '';
-    if (!book) return;
-    if (!supportsWorkMode(context)) {
-        status.textContent = '打开已保存的单人聊天后可点选具体条目。';
-        return;
-    }
 
-    status.textContent = '正在读取条目…';
-    try {
-        const { entries } = await readBook(book);
-        if (entryLoad !== request || !root) return;
-        const choices = Object.values(entries ?? {}).flatMap(entry => {
-            if (entry?.uid === undefined || entry.uid === null || entry.uid === '') return [];
-            const uid = Number(entry.uid);
-            return Number.isSafeInteger(uid) ? [{ uid, title: entry.comment || `条目 ${uid}`, keys: entry.key }] : [];
-        });
-        const titleCounts = new Map();
-        for (const { title } of choices) titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
-        for (const { uid, title, keys } of choices) {
-            const keywords = Array.isArray(keys) && keys.length ? keys.join('、') + ' · ' : '';
-            const detail = titleCounts.get(title) > 1 ? `（${keywords}编号 ${uid}）` : '';
-            const option = new Option(title + detail, String(uid));
-            option.dataset.title = title;
-            select.add(option);
-        }
-        select.disabled = false;
-        if (target && !choices.some(item => item.uid === target.uid && item.title === target.title)) {
-            const stale = new Option(`${target.title}（请选择新目标）`, 'stale', false, true);
-            stale.disabled = true;
-            select.add(stale);
-            select.value = 'stale';
-            status.textContent = '当前选择已变化，请重新选择。';
-            return;
-        }
-        select.value = target ? String(target.uid) : '';
-        status.textContent = choices.length ? '' : '这本世界书没有可选条目。';
-    } catch (error) {
-        if (entryLoad === request && root) status.textContent = error.message;
-    }
-}
 async function showWorkbench() {
-    if (!root || openPopup) return;
+    if (!root || openPopup || !kernel) return;
     document.querySelector('#options_button')?.click();
     const { Popup, POPUP_TYPE } = ctx();
     const popup = openPopup = new Popup(root, POPUP_TYPE.TEXT, '', { okButton: '完成', allowVerticalScrolling: true });
-    populateBooks();
-    renderRecords();
-    renderWorkMode();
-    void populateEntries();
+    renderKernelUI();
+    for (const { instance } of kernel.getActiveInstances()) {
+        try { instance.onPopupOpen?.(); } catch (err) { console.error('[世界书协作工作台]', err); }
+    }
     try { await popup.show(); }
     finally {
         if (openPopup === popup) openPopup = undefined;
-        entryLoad = undefined;
+        for (const { instance } of kernel.getActiveInstances()) {
+            try { instance.onPopupClose?.(); } catch {}
+        }
     }
 }
+
 function mount() {
-    if (!active || root) return;
+    if (!kernel || root) return;
     const menu = document.querySelector('#options .options-content');
     if (!menu) { console.error('[世界书协作工作台] 找不到聊天操作菜单'); return; }
     menuEntry = el('a');
@@ -350,108 +205,40 @@ function mount() {
         }
     });
     menu.prepend(menuEntry);
+
     root = el('div');
     root.id = 'worldbook-workbench';
     root.innerHTML = `<h3>世界书协作工作台</h3>
-        <label>世界书<select data-book class="text_pole"></select></label>
-        <label>编辑目标<select data-entry class="text_pole"></select></label>
-        <small data-entry-status role="status"></small>
-        <label class="checkbox_label"><input data-work-mode type="checkbox">当前聊天使用世界书工作模式</label>
-        <label class="checkbox_label"><input data-enabled type="checkbox">启用聊天工具</label>
-        <label>修改方式<select data-mode class="text_pole"><option value="direct">直接修改，可撤销</option><option value="review">先确认，再应用</option></select></label>
-        <div data-status class="wbw-status" role="status"></div>
-        <details open><summary>修改记录与撤销</summary><small>记录保存在当前浏览器。</small><div data-history></div></details>
-        <details><summary>最近一次世界书任务</summary><pre data-work-log class="wbw-content"></pre></details>
-        <details open><summary>待确认修改</summary><div data-drafts></div></details>`;
-    const s = settings();
-    root.querySelector('[data-enabled]').checked = !!s.enabled;
-    root.querySelector('[data-mode]').value = s.mode;
-    populateBooks();
-    root.querySelector('[data-enabled]').addEventListener('change', e => { s.enabled = e.target.checked; stopWork(); ctx().saveSettingsDebounced(); });
-    root.querySelector('[data-book]').addEventListener('change', async e => {
-        if (s.book === e.target.value) return;
-        s.book = e.target.value;
-        stopWork();
-        const state = workState();
-        const hadTarget = Boolean(state?.target);
-        if (hadTarget) delete state.target;
-        ctx().saveSettingsDebounced();
-        renderRecords();
-        void populateEntries();
-        if (hadTarget) await ctx().saveChat();
-    });
-    root.querySelector('[data-entry]').addEventListener('change', async e => {
-        const c = ctx();
-        if (!supportsWorkMode(c)) return;
-        const state = c.chatMetadata[WORK_RECORD] = workState(c) ?? {};
-        stopWork();
-        if (e.target.value === '') {
-            delete state.target;
-        } else {
-            const uid = Number(e.target.value);
-            if (!Number.isSafeInteger(uid)) return;
-            const option = e.target.selectedOptions[0];
-            state.target = { book: s.book, uid, title: option.dataset.title };
-        }
-        await c.saveChat();
-    });
-    root.querySelector('[data-book]').addEventListener('focus', populateBooks);
-    root.querySelector('[data-mode]').addEventListener('change', e => {
-        s.mode = e.target.value;
-        stopWork();
-        ctx().saveSettingsDebounced();
-        renderRecords();
-    });
-    root.querySelector('[data-work-mode]').addEventListener('change', async e => {
-        const c = ctx();
-        if (!supportsWorkMode(c)) return;
-        const state = c.chatMetadata[WORK_RECORD] = workState(c) ?? {};
-        state.enabled = e.target.checked;
-        stopWork();
-        await c.saveChat();
-        renderWorkMode();
-    });
-    renderRecords();
-    renderWorkMode();
+        <details data-module-manager>
+            <summary data-module-summary>功能模块</summary>
+            <div data-module-list class="wbw-module-list"></div>
+        </details>
+        <div data-module-slots class="wbw-module-slots"></div>`;
+    renderKernelUI();
 }
-function registerTools() {
-    const c = ctx();
-    const shouldRegister = () => active && !!settings().enabled && !!settings().book;
-    const tools = [
-        { name: TOOL_NAMES[0], displayName: '搜索世界书', description: '搜索用户指定的一本世界书。返回条目编号、标题、关键词和摘要；空查询列出前 30 条。修改前先搜索并读取。', parameters: { type: 'object', properties: { query: { type: 'string', description: '搜索词；多个词以空格分开' } }, required: ['query'] }, action: ({ query }) => app.list(query) },
-        { name: TOOL_NAMES[1], displayName: '读取世界书条目', description: '读取搜索结果中某个条目的完整正文。修改前必须读取。', parameters: { type: 'object', properties: { uid: { type: 'integer', description: '条目编号' } }, required: ['uid'] }, action: ({ uid }) => app.get(uid) },
-        { name: TOOL_NAMES[2], displayName: '提交世界书修改', description: '用户要求修改或新建世界书内容时调用。修改前必须读取已有条目，并原样传入读取结果中的 revision 作为 base_revision。正文必须是完整替换后的正文。省略 uid 表示新建，此时必须提供 title 和 keys。是否立即写入由用户的插件设置决定。未经用户要求，不要主动修改。', parameters: { type: 'object', properties: { uid: { type: 'integer', description: '已有条目编号；新建时省略' }, base_revision: { type: 'string', description: '读取已有条目时返回的 revision，新建时省略' }, title: { type: 'string', description: '新建条目标题' }, keys: { type: 'array', items: { type: 'string' }, description: '新建条目的触发关键词' }, content: { type: 'string', description: '完整的新正文' }, reason: { type: 'string', description: '修改理由' } }, required: ['content', 'reason'] }, action: args => app.propose(args) },
-    ];
-    for (const tool of tools) c.registerFunctionTool({ ...tool, shouldRegister });
-}
-export function activate() {
-    if (active) return;
+
+export async function activate() {
+    if (kernel) return;
     const c = ctx();
     const required = ['registerFunctionTool', 'unregisterFunctionTool', 'getWorldInfoNames', 'saveWorldInfo', 'getRequestHeaders'];
     const missing = required.filter(name => typeof c[name] !== 'function');
-    if (missing.length) { console.error(`[世界书协作工作台] 宿主缺少能力：${missing.join(', ')}`); return; }
-    active = true;
-    app = makeWorkbench({ read: readBook, save: saveBook, createEntry: createWorldInfoEntry, loadState, saveState, selectedBook: () => settings().book, mode: () => settings().mode, changed: renderRecords });
-    registerTools();
-    globalThis[INTERCEPTOR] = interceptGeneration;
-    c.eventSource.on(c.eventTypes.MESSAGE_SENT, rememberSentMessage);
-    c.eventSource.on(c.eventTypes.CHAT_CHANGED, changeChat);
-    c.eventSource.on(c.eventTypes.GENERATION_STOPPED, stopWork);
+    if (missing.length) {
+        console.error(`[世界书协作工作台] 宿主缺少能力：${missing.join(', ')}`);
+        return;
+    }
+    kernel = createKernelInstance();
+    globalThis[INTERCEPTOR] = (chat, contextSize, abort, type) => kernel.dispatchInterceptor(chat, contextSize, abort, type);
+    await kernel.start();
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, { once: true });
     else mount();
 }
-export function disable() {
-    active = false;
-    pendingMessage = undefined;
-    stopWork();
-    if (globalThis[INTERCEPTOR] === interceptGeneration) delete globalThis[INTERCEPTOR];
-    const c = ctx();
-    c.eventSource.removeListener(c.eventTypes.MESSAGE_SENT, rememberSentMessage);
-    c.eventSource.removeListener(c.eventTypes.CHAT_CHANGED, changeChat);
-    c.eventSource.removeListener(c.eventTypes.GENERATION_STOPPED, stopWork);
+
+export async function disable() {
+    const activeKernel = kernel;
+    kernel = undefined;
+    if (globalThis[INTERCEPTOR]) delete globalThis[INTERCEPTOR];
     document.removeEventListener('DOMContentLoaded', mount);
-    for (const name of TOOL_NAMES) ctx().unregisterFunctionTool(name);
-    entryLoad = undefined;
+    if (activeKernel) await activeKernel.stop();
     if (openPopup) void openPopup.completeCancelled();
     menuEntry?.remove();
     menuEntry = undefined;

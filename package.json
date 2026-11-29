@@ -1,1 +1,10 @@
-{ "private": true, "version": "0.3.0", "type": "module", "scripts": { "test": "node --test" } }
+{
+  "private": true,
+  "version": "0.3.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test core.test.js work-turn.test.js core/kernel.test.js",
+    "check:boundaries": "node scripts/check-boundaries.mjs",
+    "verify": "npm run check:boundaries && npm test"
+  }
+}
