@@ -3,7 +3,7 @@
   "version": "0.6.0",
   "type": "module",
   "scripts": {
-    "test": "node --test core.test.js work-turn.test.js core/kernel.test.js core/diagnostics.test.js modules/role-card-batch/module.test.js modules/worldbook-switch/module.test.js",
+    "test": "node --test core.test.js work-turn.test.js core/kernel.test.js core/diagnostics.test.js modules/role-card-batch/module.test.js modules/worldbook-switch/module.test.js modules/worldbook-updater/module.test.js",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "verify": "npm run check:boundaries && npm test"
   }

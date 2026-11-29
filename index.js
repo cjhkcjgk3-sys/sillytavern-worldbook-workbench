@@ -166,6 +166,15 @@ function createKernelInstance() {
         load: () => import('./modules/worldbook-switch/index.js'),
     });
 
+    instance.registerModule({
+        id: 'worldbook_updater',
+        title: '世界书更新器',
+        tabLabel: '世界书更新',
+        description: '母本与目标书左右对照配对、按名单更新、批量查重合并/删除与条目设置同步。',
+        defaultEnabled: false,
+        load: () => import('./modules/worldbook-updater/index.js'),
+    });
+
     return instance;
 }
 
