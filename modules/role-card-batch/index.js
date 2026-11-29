@@ -11,7 +11,7 @@ export async function mount(modCtx) {
     if (hasDom) {
         modCtx.loadStyle(new URL('./style.css', import.meta.url).href);
         panelEl = document.createElement('div');
-        panelEl.className = 'wbw-module-panel';
+        panelEl.className = 'wbw-module-panel wbw-embedded-rcb';
         panelEl.dataset.modulePanel = modCtx.id;
         modCtx.mountPanel(panelEl);
     }
@@ -28,6 +28,11 @@ export async function mount(modCtx) {
         novelUI.dispose();
         panelEl?.remove();
         return {};
+    }
+
+    if (hasDom && panelEl) {
+        const drawerContent = panelEl.querySelector('#rcb-container > .inline-drawer > .inline-drawer-content');
+        if (drawerContent) drawerContent.style.display = 'block';
     }
 
     return {

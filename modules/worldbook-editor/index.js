@@ -252,7 +252,11 @@ export async function mount(modCtx) {
         if (!drafts.length) draftsNode.append(el('small', '暂无待确认修改'));
         for (const draft of drafts) {
             const details = el('details', undefined, 'wbw-record');
-            details.append(el('summary', `${draft.uid === null ? '新建' : '修改'}：${draft.title}`));
+            const summary = el('summary');
+            const badge = el('span', '✎ 待确认', 'wbw-badge');
+            badge.dataset.tone = 'warn';
+            summary.append(badge, el('span', `${draft.uid === null ? '新建' : '修改'}：${draft.title}`));
+            details.append(summary);
             details.append(el('p', `理由：${draft.reason || '未提供'}`));
             if (draft.before) {
                 details.append(el('strong', '修改前'));
@@ -260,16 +264,33 @@ export async function mount(modCtx) {
             } else details.append(el('p', `关键词：${draft.keys.join('、')}`));
             details.append(el('strong', '修改后'));
             details.append(el('pre', draft.content, 'wbw-content'));
-            details.append(button('确认并应用', async () => { const result = await app.apply(draft.id); notice(`${result.status}：${result.title}`); }));
-            details.append(button('丢弃', () => { app.discard(draft.id); notice('已丢弃待确认修改。'); }));
+            const actions = el('div', undefined, 'wbw-actions');
+            actions.append(button('确认并应用', async () => { const result = await app.apply(draft.id); notice(`${result.status}：${result.title}`); }));
+            actions.append(button('丢弃', () => { app.discard(draft.id); notice('已丢弃待确认修改。'); }));
+            details.append(actions);
             draftsNode.append(details);
         }
-        if (!history.length) historyNode.append(el('small', '暂无修改记录'));
+        if (!history.length) historyNode.append(el('small', '暂无修改记录', 'wbw-muted-text'));
         for (const item of history.slice(0, 30)) {
             const details = el('details', undefined, 'wbw-record');
-            details.append(el('summary', `${item.title} · ${item.status} · ${new Date(item.created).toLocaleString()}`));
+            const summary = el('summary');
+            const badge = el('span', undefined, 'wbw-badge');
             if (item.status === '已应用') {
-                details.append(button('撤销', async () => { await app.undo(item.id); notice('已撤销。'); }));
+                badge.dataset.tone = 'ok';
+                badge.textContent = '✓ 已应用';
+            } else if (item.status === '已撤销') {
+                badge.dataset.tone = 'muted';
+                badge.textContent = '○ 已撤销';
+            } else {
+                badge.dataset.tone = 'warn';
+                badge.textContent = `⚠ ${item.status}`;
+            }
+            summary.append(badge, el('span', `${item.title} · ${new Date(item.created).toLocaleString()}`));
+            details.append(summary);
+            if (item.status === '已应用') {
+                const actions = el('div', undefined, 'wbw-actions');
+                actions.append(button('撤销', async () => { await app.undo(item.id); notice('已撤销。'); }));
+                details.append(actions);
                 if (item === history[0]) details.open = true;
             }
             details.append(el('p', `理由：${item.reason || '未提供'}`));
@@ -346,16 +367,20 @@ export async function mount(modCtx) {
         if (!hasDom) return null;
         const container = el('div', undefined, 'wbw-module-panel');
         container.dataset.modulePanel = modCtx.id;
-        container.innerHTML = `<label>世界书<select data-book class="text_pole"></select></label>
-            <label>编辑目标<select data-entry class="text_pole"></select></label>
-            <small data-entry-status role="status"></small>
-            <label class="checkbox_label"><input data-work-mode type="checkbox">当前聊天使用世界书工作模式</label>
-            <label class="checkbox_label"><input data-enabled type="checkbox">启用聊天工具</label>
-            <label>修改方式<select data-mode class="text_pole"><option value="direct">直接修改，可撤销</option><option value="review">先确认，再应用</option></select></label>
-            <div data-status class="wbw-status" role="status"></div>
-            <details open><summary>修改记录与撤销</summary><small>记录保存在当前浏览器。</small><div data-history></div></details>
-            <details><summary>最近一次世界书任务</summary><pre data-work-log class="wbw-content"></pre></details>
-            <details open><summary>待确认修改</summary><div data-drafts></div></details>`;
+        container.innerHTML = `<div class="wbw-card">
+                <label>世界书<select data-book class="text_pole"></select></label>
+                <label>编辑目标<select data-entry class="text_pole"></select></label>
+                <small data-entry-status class="wbw-muted-text" role="status"></small>
+                <label class="checkbox_label"><input data-work-mode type="checkbox">当前聊天使用世界书工作模式</label>
+                <label class="checkbox_label"><input data-enabled type="checkbox">启用聊天工具</label>
+                <label>修改方式<select data-mode class="text_pole"><option value="direct">直接修改，可撤销</option><option value="review">先确认，再应用</option></select></label>
+                <div data-status class="wbw-status" role="status"></div>
+            </div>
+            <div class="wbw-card">
+                <details open><summary>修改记录与撤销</summary><small class="wbw-muted-text">记录保存在当前浏览器。</small><div data-history></div></details>
+                <details><summary>最近一次世界书任务</summary><pre data-work-log class="wbw-content"></pre></details>
+                <details open><summary>待确认修改</summary><div data-drafts></div></details>
+            </div>`;
         panel = container;
         const s = settings();
         panel.querySelector('[data-enabled]').checked = !!s.enabled;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { webcrypto } from 'node:crypto';
 import { createWorkbenchKernel } from './kernel.js';
+import { clampPopupSize } from './popup-shell.js';
 import { createWorldbookService } from './worldbook-service.js';
 import { runWorkTurn } from '../work-turn.js';
 
@@ -527,4 +528,11 @@ test('补充验收-在途保存：关闭前保存请求已发出时，核实实�
     assert.equal(persisted.history[0].status, '已应用', '必须保留真实已应用状态，不得标为已撤销');
     assert.equal(persisted.history[0].after.content, '已发出的保存内容');
     assert.deepEqual(mock.getSavedReplies(), [], '关闭模块后不得再往聊天写入旧回复');
+});
+
+test('popup-shell clampPopupSize 在窄屏与极小 IME 视口下安全夹紧尺寸', () => {
+    assert.equal(clampPopupSize(null, { width: 390, height: 844 }), null);
+    assert.deepEqual(clampPopupSize({ width: 900, height: 900 }, { width: 390, height: 844 }), { width: 374, height: 828 });
+    assert.deepEqual(clampPopupSize({ width: 400, height: 600 }, { width: 320, height: 568 }), { width: 304, height: 552 });
+    assert.deepEqual(clampPopupSize({ width: 100, height: 100 }, { width: 390, height: 180 }), { width: 280, height: 260 });
 });

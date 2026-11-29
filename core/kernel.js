@@ -376,6 +376,7 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
         return [...modules.values()].map(entry => ({
             id: entry.descriptor.id,
             title: entry.descriptor.title,
+            tabLabel: entry.descriptor.tabLabel || entry.descriptor.title,
             description: entry.descriptor.description || '',
             enabled: entry.enabled,
             status: entry.status,

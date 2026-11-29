@@ -2,16 +2,21 @@ import { chat_completion_sources, createGenerationParameters, getChatCompletionM
 import { ToolManager } from '/scripts/tool-calling.js';
 import { createWorldInfoEntry } from '/scripts/world-info.js'; // SillyTavern 1.19.0 host API
 import { createWorkbenchKernel } from './core/kernel.js';
+import { attachPopupResize } from './core/popup-shell.js';
 import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
 const INTERCEPTOR = 'worldbookWorkbench_interceptGeneration';
+const MODULES_TAB_ID = '__modules__';
+
 let root;
 let hostStage;
 let menuEntry;
 let openPopup;
 let kernel;
+let activeTab = null;
+let savedPopupSize = null;
 
 const ctx = () => SillyTavern.getContext();
 
@@ -126,6 +131,7 @@ function createKernelInstance() {
     instance.registerModule({
         id: 'worldbook_editor',
         title: '世界书协作编辑',
+        tabLabel: '世界书编辑',
         description: '搜索、读取、修改或新建世界书条目，支持两楼工作模式、审批确认与撤销。',
         defaultEnabled: true,
         load: () => import('./modules/worldbook-editor/index.js'),
@@ -134,6 +140,7 @@ function createKernelInstance() {
     instance.registerModule({
         id: 'role_card_batch',
         title: '角色卡批量生成',
+        tabLabel: '角色卡批量',
         description: '按名单同楼层逐条写卡、已完成名录去重、暂移队列与作品图片库匹配。',
         defaultEnabled: false,
         load: () => import('./modules/role-card-batch/index.js'),
@@ -142,25 +149,70 @@ function createKernelInstance() {
     return instance;
 }
 
-function formatModuleStatus(state) {
-    if (state.status === 'active') return '已启用';
-    if (state.status === 'loading') return '正在加载…';
-    if (state.status === 'error') return `异常已隔离：${state.lastError || '未知错误'}`;
-    return '已停用';
+function moduleBadgeMeta(state) {
+    if (state.status === 'active') return { tone: 'ok', text: '✓ 已启用' };
+    if (state.status === 'loading') return { tone: 'info', text: '⏳ 加载中…' };
+    if (state.status === 'error') return { tone: 'danger', text: `✗ 异常已隔离：${state.lastError || '未知错误'}` };
+    return { tone: 'muted', text: '○ 已停用' };
+}
+
+function resolveActiveTab(states) {
+    const activeIds = states.filter(s => s.status === 'active').map(s => s.id);
+    if (activeTab === MODULES_TAB_ID) return MODULES_TAB_ID;
+    if (activeTab && activeIds.includes(activeTab)) return activeTab;
+    return activeIds[0] ?? MODULES_TAB_ID;
+}
+
+function switchTab(nextTab) {
+    activeTab = nextTab;
+    renderKernelUI();
+    if (openPopup && nextTab !== MODULES_TAB_ID) {
+        const matched = kernel?.getActiveInstances().find(item => item.id === nextTab);
+        try { matched?.instance?.onPopupOpen?.(); } catch (err) { console.error('[工作台]', err); }
+    }
 }
 
 function renderKernelUI() {
     if (!root || !kernel) return;
     const states = kernel.getModuleStates();
-    const activeCount = states.filter(s => s.status === 'active').length;
+    const activeStates = states.filter(s => s.status === 'active');
+    const currentTab = resolveActiveTab(states);
+    if (activeTab && activeTab !== MODULES_TAB_ID && !activeStates.some(s => s.id === activeTab)) {
+        activeTab = null;
+    }
+
     const summary = root.querySelector('[data-module-summary]');
-    if (summary) summary.textContent = `功能模块（${activeCount}/${states.length} 已启用）`;
+    if (summary) summary.textContent = `${activeStates.length}/${states.length} 已启用`;
+
+    const tabsNode = root.querySelector('[data-workbench-tabs]');
+    if (tabsNode) {
+        tabsNode.replaceChildren();
+        const tabs = [
+            ...activeStates.map(s => ({ id: s.id, label: s.tabLabel || s.title })),
+            { id: MODULES_TAB_ID, label: '模块管理' },
+        ];
+        for (const tab of tabs) {
+            const btn = el('button', tab.label, 'wbw-tab');
+            btn.type = 'button';
+            btn.setAttribute('role', 'tab');
+            btn.dataset.tabId = tab.id;
+            const isActive = currentTab === tab.id;
+            btn.dataset.active = String(isActive);
+            btn.setAttribute('aria-selected', String(isActive));
+            btn.addEventListener('click', () => switchTab(tab.id));
+            tabsNode.append(btn);
+        }
+    }
+
+    const managerSection = root.querySelector('[data-module-manager]');
+    if (managerSection) managerSection.hidden = currentTab !== MODULES_TAB_ID;
 
     const listNode = root.querySelector('[data-module-list]');
     if (listNode) {
         listNode.replaceChildren();
         for (const mod of states) {
-            const row = el('div', undefined, 'wbw-module-row');
+            const row = el('div', undefined, 'wbw-card wbw-module-row');
+            const head = el('div', undefined, 'wbw-module-row-head');
             const label = el('label', undefined, 'checkbox_label');
             const checkbox = document.createElement('input');
             checkbox.type = 'checkbox';
@@ -176,8 +228,25 @@ function renderKernelUI() {
                 }
             });
             label.append(checkbox, el('span', mod.title));
-            const statusText = el('small', formatModuleStatus(mod), mod.status === 'error' ? 'wbw-module-error' : 'wbw-module-state');
-            row.append(label, statusText);
+
+            const badgeInfo = moduleBadgeMeta(mod);
+            const badge = el('span', badgeInfo.text, 'wbw-badge');
+            badge.dataset.tone = badgeInfo.tone;
+            head.append(label, badge);
+            row.append(head);
+
+            if (mod.description) {
+                row.append(el('small', mod.description, 'wbw-muted-text'));
+            }
+            if (mod.status === 'active') {
+                const actions = el('div', undefined, 'wbw-module-row-actions');
+                const openBtn = el('button', '进入工作区', 'menu_button');
+                openBtn.type = 'button';
+                openBtn.dataset.openModule = mod.id;
+                openBtn.addEventListener('click', () => switchTab(mod.id));
+                actions.append(openBtn);
+                row.append(actions);
+            }
             listNode.append(row);
         }
     }
@@ -194,9 +263,10 @@ function renderKernelUI() {
             if (elNode.parentElement !== slotsNode) {
                 slotsNode.append(elNode);
                 if (openPopup) {
-                    try { item.instance.onPopupOpen?.(); } catch (err) { console.error('[世界书协作工作台]', err); }
+                    try { item.instance.onPopupOpen?.(); } catch (err) { console.error('[工作台]', err); }
                 }
             }
+            elNode.hidden = currentTab !== item.id;
         }
     }
 }
@@ -205,13 +275,18 @@ async function showWorkbench() {
     if (!root || openPopup || !kernel) return;
     document.querySelector('#options_button')?.click();
     const { Popup, POPUP_TYPE } = ctx();
-    const popup = openPopup = new Popup(root, POPUP_TYPE.TEXT, '', { okButton: '完成', allowVerticalScrolling: true });
+    const popup = openPopup = new Popup(root, POPUP_TYPE.TEXT, '', { okButton: '完成', allowVerticalScrolling: false });
+    const resizeHandle = attachPopupResize(popup.dlg, {
+        initialSize: savedPopupSize,
+        onSizeChange: size => { savedPopupSize = size; },
+    });
     renderKernelUI();
     for (const { instance } of kernel.getActiveInstances()) {
-        try { instance.onPopupOpen?.(); } catch (err) { console.error('[世界书协作工作台]', err); }
+        try { instance.onPopupOpen?.(); } catch (err) { console.error('[工作台]', err); }
     }
     try { await popup.show(); }
     finally {
+        resizeHandle?.destroy();
         if (openPopup === popup) openPopup = undefined;
         if (hostStage && root && root.parentElement !== hostStage) {
             hostStage.appendChild(root);
@@ -225,7 +300,7 @@ async function showWorkbench() {
 function mount() {
     if (!kernel || root) return;
     const menu = document.querySelector('#options .options-content');
-    if (!menu) { console.error('[世界书协作工作台] 找不到聊天操作菜单'); return; }
+    if (!menu) { console.error('[工作台] 找不到聊天操作菜单'); return; }
     menuEntry = el('a');
     menuEntry.dataset.worldbookWorkbench = '';
     menuEntry.tabIndex = 0;
@@ -250,12 +325,19 @@ function mount() {
 
     root = el('div');
     root.id = 'worldbook-workbench';
-    root.innerHTML = `<h3>世界书协作工作台</h3>
-        <details data-module-manager>
-            <summary data-module-summary>功能模块</summary>
-            <div data-module-list class="wbw-module-list"></div>
-        </details>
-        <div data-module-slots class="wbw-module-slots"></div>`;
+    root.innerHTML = `<div class="wbw-header">
+            <div class="wbw-title-row">
+                <h3 class="wbw-title">工作台</h3>
+                <span class="wbw-badge" data-tone="info" data-module-summary></span>
+            </div>
+            <div class="wbw-tabs" role="tablist" aria-label="功能模块切换" data-workbench-tabs></div>
+        </div>
+        <div class="wbw-body" data-workbench-body>
+            <section class="wbw-module-manager" data-module-manager hidden>
+                <div data-module-list class="wbw-module-list"></div>
+            </section>
+            <div data-module-slots class="wbw-module-slots"></div>
+        </div>`;
     hostStage.appendChild(root);
     renderKernelUI();
 }
@@ -266,7 +348,7 @@ export async function activate() {
     const required = ['registerFunctionTool', 'unregisterFunctionTool', 'getWorldInfoNames', 'saveWorldInfo', 'getRequestHeaders'];
     const missing = required.filter(name => typeof c[name] !== 'function');
     if (missing.length) {
-        console.error(`[世界书协作工作台] 宿主缺少能力：${missing.join(', ')}`);
+        console.error(`[工作台] 宿主缺少能力：${missing.join(', ')}`);
         return;
     }
     kernel = createKernelInstance();
@@ -284,6 +366,7 @@ export async function activate() {
 export async function disable() {
     const activeKernel = kernel;
     kernel = undefined;
+    activeTab = null;
     if (globalThis[INTERCEPTOR]) delete globalThis[INTERCEPTOR];
     if (activeKernel) await activeKernel.stop();
     if (openPopup) void openPopup.completeCancelled();

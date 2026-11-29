@@ -1391,3 +1391,73 @@
 .ttw-memory-item:hover {
     background: rgba(0, 0, 0, 0.4);
 }
+
+/* ============================================================================
+   工作台内嵌视觉对齐（不改原独立版交互语义，保持红叉/绿勾/黄叹号状态清晰）
+   ============================================================================ */
+
+#worldbook-workbench .wbw-embedded-rcb #rcb-container {
+    margin-top: 0;
+    min-width: 0;
+    max-width: 100%;
+}
+#worldbook-workbench .wbw-embedded-rcb #rcb-container > .inline-drawer > .inline-drawer-toggle {
+    display: none;
+}
+#worldbook-workbench .wbw-embedded-rcb #rcb-container > .inline-drawer > .inline-drawer-content {
+    display: block;
+    padding: 0;
+    border: 0;
+    background: transparent;
+}
+#worldbook-workbench .wbw-embedded-rcb .rcb-section {
+    background: var(--wbw-surface, var(--SmartThemeBlurTintColor));
+    border: 1px solid var(--wbw-border, var(--SmartThemeBorderColor));
+    border-radius: var(--wbw-radius, 8px);
+    padding: 10px;
+    margin-bottom: 8px;
+}
+#worldbook-workbench .wbw-embedded-rcb .rcb-setting-item input[type='text'],
+#worldbook-workbench .wbw-embedded-rcb .rcb-setting-item input[type='number'],
+#worldbook-workbench .wbw-embedded-rcb .rcb-setting-item textarea,
+#worldbook-workbench .wbw-embedded-rcb .rcb-setting-item select,
+#worldbook-workbench .wbw-embedded-rcb .rcb-role-checklist input[type='search'] {
+    background: var(--wbw-bg, var(--SmartThemeBlurTintColor));
+    color: var(--wbw-text, var(--SmartThemeBodyColor));
+    border-color: var(--wbw-border, var(--SmartThemeBorderColor));
+    border-radius: var(--wbw-radius-sm, 6px);
+}
+#worldbook-workbench .wbw-embedded-rcb .rcb-setting-item input:focus,
+#worldbook-workbench .wbw-embedded-rcb .rcb-role-checklist input[type='search']:focus,
+#worldbook-workbench .wbw-embedded-rcb .rcb-setting-item textarea:focus,
+#worldbook-workbench .wbw-embedded-rcb .rcb-setting-item select:focus {
+    border-color: var(--wbw-accent, var(--SmartThemeQuoteColor));
+}
+#worldbook-workbench .wbw-embedded-rcb .rcb-setting-item select option {
+    background: var(--SmartThemeBlurTintColor, #222);
+    color: var(--SmartThemeBodyColor, #fff);
+}
+#worldbook-workbench .wbw-embedded-rcb .rcb-checkbox-label input[type='checkbox'] {
+    accent-color: var(--wbw-accent, var(--SmartThemeQuoteColor));
+}
+#worldbook-workbench .wbw-embedded-rcb .rcb-status-badge.running {
+    background: var(--wbw-ok-bg, rgba(94, 194, 105, 0.16));
+    color: var(--wbw-ok, #5ec269);
+}
+#worldbook-workbench .wbw-embedded-rcb .rcb-status-badge.paused {
+    background: var(--wbw-warn-bg, rgba(226, 170, 79, 0.16));
+    color: var(--wbw-warn, #e2aa4f);
+}
+#worldbook-workbench .wbw-embedded-rcb .rcb-progress-fill {
+    background: var(--wbw-ok, #5ec269);
+}
+#worldbook-workbench .wbw-embedded-rcb .rcb-btn-row,
+#worldbook-workbench .wbw-embedded-rcb .rcb-setting-row,
+#worldbook-workbench .wbw-embedded-rcb .rcb-mode-switch {
+    flex-wrap: wrap;
+    min-width: 0;
+}
+#worldbook-workbench .wbw-embedded-rcb .rcb-btn-row .menu_button,
+#worldbook-workbench .wbw-embedded-rcb .rcb-setting-row .rcb-setting-item {
+    min-width: 0;
+}
