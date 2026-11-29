@@ -180,7 +180,7 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
             track: (actionName) => {
                 if (isCurrent()) diagnostics?.recordAction(id, actionName);
             },
-            onEvent: (event, handler) => {
+            onEvent: (event, handler, options) => {
                 if (!isEpochCurrent()) return () => {};
                 const wrapped = (...args) => {
                     if (!isCurrent()) return;
@@ -206,7 +206,7 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
                         isolateModuleError(entry, epoch, err);
                     }
                 };
-                host.onEvent(event, wrapped);
+                host.onEvent(event, wrapped, options);
                 runtime.listeners.push({ event, wrapped });
                 return () => {
                     try { host.offEvent(event, wrapped); } catch {}

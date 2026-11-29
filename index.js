@@ -94,7 +94,12 @@ function createKernelInstance() {
 
     const instance = createWorkbenchKernel({
         host: {
-            onEvent: (event, handler) => c.eventSource.on(event, handler),
+            onEvent: (event, handler, options) => {
+                c.eventSource.on(event, handler);
+                if (options?.last && typeof c.eventSource.makeLast === 'function') {
+                    c.eventSource.makeLast(event, handler);
+                }
+            },
             offEvent: (event, handler) => c.eventSource.removeListener(event, handler),
             registerFunctionTool: tool => ctx().registerFunctionTool(tool),
             unregisterFunctionTool: name => ctx().unregisterFunctionTool(name),
@@ -150,6 +155,15 @@ function createKernelInstance() {
         description: '按名单同楼层逐条写卡、已完成名录去重、暂移队列与作品图片库匹配。',
         defaultEnabled: false,
         load: () => import('./modules/role-card-batch/index.js'),
+    });
+
+    instance.registerModule({
+        id: 'worldbook_switch',
+        title: '世界书自动开关',
+        tabLabel: '自动开关',
+        description: '按回合自动冷却已注入条目、控制单回合绿灯触发上限，并支持按楼层时间线手动冻结。',
+        defaultEnabled: false,
+        load: () => import('./modules/worldbook-switch/index.js'),
     });
 
     return instance;
