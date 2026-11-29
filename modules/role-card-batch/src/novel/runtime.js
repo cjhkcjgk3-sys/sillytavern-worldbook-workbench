@@ -624,7 +624,7 @@ export function initNovelUI(host, options = {}) {
     // ============================================
 
     const bufferedStream = createBufferedStream({
-        enabled: () => settings.isRunning && settings.bufferModelStream,
+        enabled: () => settings.isRunning && settings.bufferModelStream && !globalThis.__wbwStreamBufferActive,
         onError: (error) => recordError(error, { phase: 'buffered-stream' }),
     });
     const roleRunner = createRoleBatchRunner({

@@ -175,6 +175,15 @@ function createKernelInstance() {
         load: () => import('./modules/worldbook-updater/index.js'),
     });
 
+    instance.registerModule({
+        id: 'stream_buffer',
+        title: '流式防断流',
+        tabLabel: '防断流',
+        description: '通过酒馆服务端内存缓冲流式回复，防止弱网波动或页面暂停断流，普通聊天与角色卡批量通用。',
+        defaultEnabled: false,
+        load: () => import('./modules/stream-buffer/index.js'),
+    });
+
     return instance;
 }
 
