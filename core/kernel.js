@@ -402,12 +402,18 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
     }
 
     async function dispatchInterceptor(chat, contextSize, abort, type) {
+        let aborted = false;
+        const wrappedAbort = value => {
+            if (value) aborted = true;
+            return abort?.(value);
+        };
         for (const token of [...interceptors]) {
+            if (aborted) break;
             const entry = modules.get(token.id);
             if (!started || !entry || entry.status !== 'active' || entry.epoch !== token.epoch) continue;
             const stopTimer = diagnostics?.startTimer?.();
             try {
-                await token.handler(chat, contextSize, abort, type);
+                await token.handler(chat, contextSize, wrappedAbort, type);
             } catch (error) {
                 isolateModuleError(entry, token.epoch, error);
             } finally {

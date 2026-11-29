@@ -536,3 +536,56 @@ test('popup-shell clampPopupSize 在窄屏与极小 IME 视口下安全夹紧尺
     assert.deepEqual(clampPopupSize({ width: 400, height: 600 }, { width: 320, height: 568 }), { width: 304, height: 552 });
     assert.deepEqual(clampPopupSize({ width: 100, height: 100 }, { width: 390, height: 180 }), { width: 280, height: 260 });
 });
+
+test('dispatchInterceptor 在高优先级模块调用 abort(true) 后短路跳过后续低优先级拦截器', async () => {
+    const mock = createMockHost();
+    let shouldAbort = false;
+    const executed = [];
+    const kernel = createWorkbenchKernel({
+        host: mock.host,
+        getSettings: () => mock.hostContext.extensionSettings.worldbook_workbench,
+        saveSettings: () => {},
+    });
+
+    kernel.registerModule({
+        id: 'first',
+        title: '高优先级模块',
+        defaultEnabled: true,
+        load: async () => ({
+            mount: modCtx => {
+                modCtx.registerInterceptor((_chat, _size, abort) => {
+                    executed.push('first');
+                    if (shouldAbort) abort(true);
+                }, { priority: 100 });
+                return {};
+            },
+        }),
+    });
+
+    kernel.registerModule({
+        id: 'second',
+        title: '低优先级模块',
+        defaultEnabled: true,
+        load: async () => ({
+            mount: modCtx => {
+                modCtx.registerInterceptor(() => {
+                    executed.push('second');
+                }, { priority: 200 });
+                return {};
+            },
+        }),
+    });
+
+    await kernel.start();
+
+    const abortCalls = [];
+    await kernel.dispatchInterceptor([], 0, v => abortCalls.push(v), 'normal');
+    assert.deepEqual(executed, ['first', 'second']);
+    assert.deepEqual(abortCalls, []);
+
+    executed.length = 0;
+    shouldAbort = true;
+    await kernel.dispatchInterceptor([], 0, v => abortCalls.push(v), 'normal');
+    assert.deepEqual(executed, ['first']);
+    assert.deepEqual(abortCalls, [true]);
+});
