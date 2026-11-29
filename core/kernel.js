@@ -5,7 +5,7 @@ function createInactiveError(message = '模块已停用，操作已中止。') {
     return error;
 }
 
-export function createWorkbenchKernel({ host, getSettings, saveSettings, onStateChange }) {
+export function createWorkbenchKernel({ host, getSettings, saveSettings, onStateChange, diagnostics = null }) {
     const modules = new Map();
     const interceptors = [];
     let started = false;
@@ -36,7 +36,10 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
         if (!runtime) return;
         if (entry.activeRuntime === runtime) entry.activeRuntime = null;
 
-        try { runtime.controller.abort(); } catch (err) { console.error(`[工作台基座:${entry.descriptor.id}] abort 失败`, err); }
+        try { runtime.controller.abort(); } catch (err) {
+            console.error(`[工作台基座:${entry.descriptor.id}] abort 失败`, err);
+            diagnostics?.recordError(entry.descriptor.id, 'teardown', err, { level: 'warn' });
+        }
 
         for (const handle of runtime.timers) {
             try { globalThis.clearTimeout(handle); } catch {}
@@ -55,28 +58,43 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
         runtime.interceptors.length = 0;
 
         for (const toolName of runtime.tools) {
-            try { host.unregisterFunctionTool(toolName); } catch (err) { console.error(`[工作台基座:${entry.descriptor.id}] 注销工具失败`, err); }
+            try { host.unregisterFunctionTool(toolName); } catch (err) {
+                console.error(`[工作台基座:${entry.descriptor.id}] 注销工具失败`, err);
+                diagnostics?.recordError(entry.descriptor.id, 'teardown', err, { level: 'warn' });
+            }
         }
         runtime.tools.length = 0;
 
         for (const { event, wrapped } of runtime.listeners) {
-            try { host.offEvent(event, wrapped); } catch (err) { console.error(`[工作台基座:${entry.descriptor.id}] 解绑事件失败`, err); }
+            try { host.offEvent(event, wrapped); } catch (err) {
+                console.error(`[工作台基座:${entry.descriptor.id}] 解绑事件失败`, err);
+                diagnostics?.recordError(entry.descriptor.id, 'teardown', err, { level: 'warn' });
+            }
         }
         runtime.listeners.length = 0;
 
         for (const panel of runtime.panels) {
-            try { host.unmountPanel?.(entry.descriptor.id, panel); } catch (err) { console.error(`[工作台基座:${entry.descriptor.id}] 卸载面板失败`, err); }
+            try { host.unmountPanel?.(entry.descriptor.id, panel); } catch (err) {
+                console.error(`[工作台基座:${entry.descriptor.id}] 卸载面板失败`, err);
+                diagnostics?.recordError(entry.descriptor.id, 'teardown', err, { level: 'warn' });
+            }
             try { panel?.remove?.(); } catch {}
         }
         runtime.panels.length = 0;
 
         for (const href of runtime.styles) {
-            try { host.unloadStyle?.(entry.descriptor.id, href); } catch (err) { console.error(`[工作台基座:${entry.descriptor.id}] 卸载样式失败`, err); }
+            try { host.unloadStyle?.(entry.descriptor.id, href); } catch (err) {
+                console.error(`[工作台基座:${entry.descriptor.id}] 卸载样式失败`, err);
+                diagnostics?.recordError(entry.descriptor.id, 'teardown', err, { level: 'warn' });
+            }
         }
         runtime.styles.length = 0;
 
         if (runtime.instance?.unmount) {
-            try { await runtime.instance.unmount(); } catch (err) { console.error(`[工作台基座:${entry.descriptor.id}] unmount 失败`, err); }
+            try { await runtime.instance.unmount(); } catch (err) {
+                console.error(`[工作台基座:${entry.descriptor.id}] unmount 失败`, err);
+                diagnostics?.recordError(entry.descriptor.id, 'teardown', err, { level: 'warn' });
+            }
         }
     }
 
@@ -84,6 +102,7 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
         if (entry.epoch !== epoch) return;
         const message = error?.message || String(error);
         console.error(`[工作台基座:${entry.descriptor.id}] 模块运行异常已隔离：`, error);
+        diagnostics?.recordError(entry.descriptor.id, 'runtime', error, { level: 'error' });
         const runtime = entry.activeRuntime;
         entry.epoch += 1;
         entry.enabled = false;
@@ -158,17 +177,32 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
             assertCurrent: () => {
                 if (!isCurrent()) throw createInactiveError();
             },
+            track: (actionName) => {
+                if (isCurrent()) diagnostics?.recordAction(id, actionName);
+            },
             onEvent: (event, handler) => {
                 if (!isEpochCurrent()) return () => {};
                 const wrapped = (...args) => {
                     if (!isCurrent()) return;
+                    const stopTimer = diagnostics?.startTimer?.();
                     try {
                         const result = handler(...args);
                         if (result && typeof result.then === 'function') {
-                            result.catch(err => isolateModuleError(entry, epoch, err));
+                            return result.then(
+                                value => {
+                                    diagnostics?.recordTiming(id, `event:${event}`, stopTimer?.());
+                                    return value;
+                                },
+                                err => {
+                                    diagnostics?.recordTiming(id, `event:${event}`, stopTimer?.());
+                                    isolateModuleError(entry, epoch, err);
+                                },
+                            );
                         }
+                        diagnostics?.recordTiming(id, `event:${event}`, stopTimer?.());
                         return result;
                     } catch (err) {
+                        diagnostics?.recordTiming(id, `event:${event}`, stopTimer?.());
                         isolateModuleError(entry, epoch, err);
                     }
                 };
@@ -187,7 +221,18 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
                     shouldRegister: () => isCurrent() && (toolDef.shouldRegister ? Boolean(toolDef.shouldRegister()) : true),
                     action: async (...args) => {
                         if (!isCurrent()) throw createInactiveError();
-                        return await toolDef.action(...args);
+                        const stopTimer = diagnostics?.startTimer?.();
+                        diagnostics?.recordAction(id, `tool:${toolDef.name}`);
+                        try {
+                            return await toolDef.action(...args);
+                        } catch (err) {
+                            if (err?.code !== 'MODULE_INACTIVE') {
+                                diagnostics?.recordError(id, `tool:${toolDef.name}`, err, { level: 'warn' });
+                            }
+                            throw err;
+                        } finally {
+                            diagnostics?.recordTiming(id, `tool:${toolDef.name}`, stopTimer?.());
+                        }
                     },
                 };
                 host.registerFunctionTool(wrappedTool);
@@ -276,6 +321,7 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
             saveSettings: () => saveSettings?.(),
         };
 
+        const stopLoadTimer = diagnostics?.startTimer?.();
         try {
             const loaded = await entry.descriptor.load();
             if (!isEpochCurrent()) {
@@ -292,6 +338,7 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
                 await teardownRuntime(entry, runtime);
                 return false;
             }
+            diagnostics?.recordModuleLifecycle(id, 'enable', { durationMs: stopLoadTimer?.() });
             notify();
             return true;
         } catch (error) {
@@ -308,6 +355,7 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
         const entry = modules.get(id);
         if (!entry) throw new Error(`未知模块：${id}`);
         const runtime = entry.activeRuntime;
+        const wasActiveOrEnabled = Boolean(runtime || entry.enabled);
         entry.epoch += 1;
         entry.enabled = false;
         entry.status = 'disabled';
@@ -317,6 +365,9 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
             saveSettings?.();
         }
         await teardownRuntime(entry, runtime);
+        if (wasActiveOrEnabled) {
+            diagnostics?.recordModuleLifecycle(id, 'disable');
+        }
         notify();
     }
 
@@ -354,10 +405,13 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
         for (const token of [...interceptors]) {
             const entry = modules.get(token.id);
             if (!started || !entry || entry.status !== 'active' || entry.epoch !== token.epoch) continue;
+            const stopTimer = diagnostics?.startTimer?.();
             try {
                 await token.handler(chat, contextSize, abort, type);
             } catch (error) {
                 isolateModuleError(entry, token.epoch, error);
+            } finally {
+                diagnostics?.recordTiming(token.id, 'interceptor', stopTimer?.());
             }
         }
     }

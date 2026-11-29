@@ -188,11 +188,63 @@
 
 #worldbook-workbench .wbw-module-slots,
 #worldbook-workbench .wbw-module-panel,
+#worldbook-workbench .wbw-module-manager,
 #worldbook-workbench .wbw-module-list {
     display: flex;
     flex-direction: column;
     gap: 0.6rem;
     min-width: 0;
+}
+
+#worldbook-workbench .wbw-diag-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    cursor: pointer;
+    font-weight: 700;
+    list-style: none;
+}
+#worldbook-workbench .wbw-diag-summary::-webkit-details-marker {
+    display: none;
+}
+#worldbook-workbench .wbw-diag-body,
+#worldbook-workbench .wbw-diag-list,
+#worldbook-workbench .wbw-diag-issues,
+#worldbook-workbench .wbw-diag-issues-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    min-width: 0;
+}
+#worldbook-workbench .wbw-diag-subtitle {
+    font-size: 0.88em;
+    color: var(--wbw-text);
+}
+#worldbook-workbench .wbw-diag-row,
+#worldbook-workbench .wbw-diag-issue {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.45rem 0.55rem;
+    border: 1px solid var(--wbw-border);
+    border-radius: var(--wbw-radius-sm);
+    background: var(--wbw-surface-strong);
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+#worldbook-workbench .wbw-diag-row-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+#worldbook-workbench .wbw-diag-meta {
+    font-size: 0.82em;
+    color: var(--wbw-muted);
+    overflow-wrap: anywhere;
 }
 
 #worldbook-workbench .wbw-card {

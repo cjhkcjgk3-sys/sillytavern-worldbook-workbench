@@ -265,8 +265,8 @@ export async function mount(modCtx) {
             details.append(el('strong', '修改后'));
             details.append(el('pre', draft.content, 'wbw-content'));
             const actions = el('div', undefined, 'wbw-actions');
-            actions.append(button('确认并应用', async () => { const result = await app.apply(draft.id); notice(`${result.status}：${result.title}`); }));
-            actions.append(button('丢弃', () => { app.discard(draft.id); notice('已丢弃待确认修改。'); }));
+            actions.append(button('确认并应用', async () => { const result = await app.apply(draft.id); modCtx.track?.('apply_draft'); notice(`${result.status}：${result.title}`); }));
+            actions.append(button('丢弃', () => { app.discard(draft.id); modCtx.track?.('discard_draft'); notice('已丢弃待确认修改。'); }));
             details.append(actions);
             draftsNode.append(details);
         }
@@ -289,7 +289,7 @@ export async function mount(modCtx) {
             details.append(summary);
             if (item.status === '已应用') {
                 const actions = el('div', undefined, 'wbw-actions');
-                actions.append(button('撤销', async () => { await app.undo(item.id); notice('已撤销。'); }));
+                actions.append(button('撤销', async () => { await app.undo(item.id); modCtx.track?.('undo_history'); notice('已撤销。'); }));
                 details.append(actions);
                 if (item === history[0]) details.open = true;
             }
@@ -430,6 +430,7 @@ export async function mount(modCtx) {
             if (!supportsWorkMode(c)) return;
             const state = c.chatMetadata[WORK_RECORD] = workState(c) ?? {};
             state.enabled = e.target.checked;
+            modCtx.track?.(e.target.checked ? 'work_mode_on' : 'work_mode_off');
             stopWork();
             await c.saveChat();
             renderWorkMode();

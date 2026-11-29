@@ -1,12 +1,14 @@
 import { chat_completion_sources, createGenerationParameters, getChatCompletionModel, oai_settings } from '/scripts/openai.js';
 import { ToolManager } from '/scripts/tool-calling.js';
 import { createWorldInfoEntry } from '/scripts/world-info.js'; // SillyTavern 1.19.0 host API
+import { createDiagnostics } from './core/diagnostics.js';
 import { createWorkbenchKernel } from './core/kernel.js';
 import { attachPopupResize } from './core/popup-shell.js';
 import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
+const PLUGIN_VERSION = '0.4.0';
 const INTERCEPTOR = 'worldbookWorkbench_interceptGeneration';
 const MODULES_TAB_ID = '__modules__';
 
@@ -15,6 +17,7 @@ let hostStage;
 let menuEntry;
 let openPopup;
 let kernel;
+let diagnostics;
 let activeTab = null;
 let savedPopupSize = null;
 
@@ -87,6 +90,8 @@ function createKernelInstance() {
         storage: globalThis.localStorage,
     };
 
+    diagnostics = createDiagnostics({ storage: globalThis.localStorage });
+
     const instance = createWorkbenchKernel({
         host: {
             onEvent: (event, handler) => c.eventSource.on(event, handler),
@@ -126,6 +131,7 @@ function createKernelInstance() {
         getSettings: settings,
         saveSettings: () => ctx().saveSettingsDebounced(),
         onStateChange: () => renderKernelUI(),
+        diagnostics,
     });
 
     instance.registerModule({
@@ -165,10 +171,107 @@ function resolveActiveTab(states) {
 
 function switchTab(nextTab) {
     activeTab = nextTab;
+    diagnostics?.recordTabView(nextTab);
     renderKernelUI();
     if (openPopup && nextTab !== MODULES_TAB_ID) {
         const matched = kernel?.getActiveInstances().find(item => item.id === nextTab);
         try { matched?.instance?.onPopupOpen?.(); } catch (err) { console.error('[工作台]', err); }
+    }
+}
+
+function renderDiagnosticsUI() {
+    if (!root) return;
+    const diagPanel = root.querySelector('[data-diagnostics-panel]');
+    const badge = root.querySelector('[data-diagnostics-badge]');
+    const modulesNode = root.querySelector('[data-diagnostics-modules]');
+    const issuesNode = root.querySelector('[data-diagnostics-issues]');
+    if (!diagPanel) return;
+
+    const summary = diagnostics?.getSummary();
+    const states = kernel?.getModuleStates() || [];
+    const statsList = Object.values(summary?.modules || {});
+    const totalErrors = statsList.reduce((sum, item) => sum + (item.errorCount || 0), 0);
+    const totalSlow = statsList.reduce((sum, item) => sum + (item.slowCount || 0), 0);
+
+    if (badge) {
+        if (totalErrors > 0) {
+            badge.dataset.tone = 'danger';
+            badge.textContent = totalSlow > 0 ? `✗ ${totalErrors} 异常 · ${totalSlow} 慢` : `✗ ${totalErrors} 异常`;
+        } else if (totalSlow > 0) {
+            badge.dataset.tone = 'warn';
+            badge.textContent = `⚠ ${totalSlow} 慢操作`;
+        } else {
+            badge.dataset.tone = 'ok';
+            badge.textContent = '✓ 正常';
+        }
+    }
+
+    if (!diagPanel.open) return;
+
+    if (modulesNode) {
+        modulesNode.replaceChildren();
+        for (const mod of states) {
+            const s = summary?.modules?.[mod.id] || {
+                enableCount: 0,
+                disableCount: 0,
+                tabViews: 0,
+                actionCounts: {},
+                errorCount: 0,
+                slowCount: 0,
+                lastUsedAt: 0,
+                lastLoadMs: 0,
+                maxLoadMs: 0,
+                maxHookMs: 0,
+            };
+            const actionCount = Object.values(s.actionCounts || {}).reduce((acc, n) => acc + n, 0);
+            const row = el('div', undefined, 'wbw-diag-row');
+            const head = el('div', undefined, 'wbw-diag-row-head');
+            head.append(el('strong', mod.title));
+            if (s.errorCount > 0 || s.slowCount > 0) {
+                const modBadge = el('span', undefined, 'wbw-badge');
+                if (s.errorCount > 0) {
+                    modBadge.dataset.tone = 'danger';
+                    modBadge.textContent = `✗ ${s.errorCount} 异常`;
+                } else {
+                    modBadge.dataset.tone = 'warn';
+                    modBadge.textContent = `⚠ ${s.slowCount} 慢`;
+                }
+                head.append(modBadge);
+            }
+            const lastUsedText = s.lastUsedAt ? new Date(s.lastUsedAt).toLocaleTimeString() : '尚未使用';
+            row.append(
+                head,
+                el('small', `启用 ${s.enableCount} 次 · 停用 ${s.disableCount} 次 · 切页 ${s.tabViews} 次 · 动作 ${actionCount} 次`, 'wbw-diag-meta'),
+                el('small', `加载 ${s.lastLoadMs}ms（峰值 ${s.maxLoadMs}ms）· 最慢回调 ${s.maxHookMs}ms · 最近：${lastUsedText}`, 'wbw-diag-meta'),
+            );
+            modulesNode.append(row);
+        }
+    }
+
+    if (issuesNode) {
+        issuesNode.replaceChildren();
+        const issues = summary?.recentIssues || [];
+        if (!issues.length) {
+            issuesNode.append(el('small', '暂无异常或慢操作记录', 'wbw-muted-text'));
+        } else {
+            for (const issue of issues.slice(0, 8)) {
+                const item = el('div', undefined, 'wbw-diag-issue');
+                const head = el('div', undefined, 'wbw-diag-row-head');
+                const issueBadge = el('span', undefined, 'wbw-badge');
+                if (issue.level === 'error') {
+                    issueBadge.dataset.tone = 'danger';
+                    issueBadge.textContent = '✗ 异常';
+                } else {
+                    issueBadge.dataset.tone = 'warn';
+                    issueBadge.textContent = '⚠ 慢操作';
+                }
+                const durationText = Number.isFinite(issue.durationMs) ? ` (${issue.durationMs}ms)` : '';
+                head.append(issueBadge, el('span', `${issue.moduleId} · ${issue.type}${durationText}`, 'wbw-diag-meta'));
+                item.append(head);
+                if (issue.detail) item.append(el('small', issue.detail, 'wbw-diag-meta'));
+                issuesNode.append(item);
+            }
+        }
     }
 }
 
@@ -269,6 +372,8 @@ function renderKernelUI() {
             elNode.hidden = currentTab !== item.id;
         }
     }
+
+    renderDiagnosticsUI();
 }
 
 async function showWorkbench() {
@@ -335,10 +440,74 @@ function mount() {
         <div class="wbw-body" data-workbench-body>
             <section class="wbw-module-manager" data-module-manager hidden>
                 <div data-module-list class="wbw-module-list"></div>
+                <details class="wbw-card wbw-diag-panel" data-diagnostics-panel>
+                    <summary class="wbw-diag-summary">
+                        <span>运行诊断与使用统计</span>
+                        <span class="wbw-badge" data-tone="ok" data-diagnostics-badge>✓ 正常</span>
+                    </summary>
+                    <div class="wbw-diag-body" data-diagnostics-body>
+                        <small class="wbw-muted-text">仅保存在本机浏览器，只记录模块启停、耗时与脱敏异常，不记录聊天、世界书、角色卡正文或密钥。</small>
+                        <div class="wbw-diag-list" data-diagnostics-modules></div>
+                        <div class="wbw-diag-issues-wrap">
+                            <strong class="wbw-diag-subtitle">最近异常与慢操作</strong>
+                            <div class="wbw-diag-issues" data-diagnostics-issues></div>
+                        </div>
+                        <div class="wbw-actions">
+                            <button type="button" class="menu_button" data-diagnostics-copy>复制脱敏诊断</button>
+                            <button type="button" class="menu_button" data-diagnostics-clear>清空统计与日志</button>
+                        </div>
+                        <div class="wbw-status" data-diagnostics-status role="status"></div>
+                        <pre class="wbw-content" data-diagnostics-preview hidden></pre>
+                    </div>
+                </details>
             </section>
             <div data-module-slots class="wbw-module-slots"></div>
         </div>`;
     hostStage.appendChild(root);
+
+    const diagPanel = root.querySelector('[data-diagnostics-panel]');
+    const diagStatus = root.querySelector('[data-diagnostics-status]');
+    const diagPreview = root.querySelector('[data-diagnostics-preview]');
+    diagPanel?.addEventListener('toggle', () => renderDiagnosticsUI());
+    root.querySelector('[data-diagnostics-copy]')?.addEventListener('click', async () => {
+        if (!diagnostics) return;
+        const viewport = typeof window !== 'undefined' ? `${window.innerWidth}x${window.innerHeight}` : '';
+        const report = diagnostics.formatSanitizedReport({
+            pluginVersion: PLUGIN_VERSION,
+            viewport,
+            moduleStates: kernel?.getModuleStates() || [],
+        });
+        let copied = false;
+        if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+            try {
+                await navigator.clipboard.writeText(report);
+                copied = true;
+            } catch {}
+        }
+        if (copied) {
+            if (diagPreview) {
+                diagPreview.hidden = true;
+                diagPreview.textContent = '';
+            }
+            if (diagStatus) diagStatus.textContent = '已复制脱敏诊断摘要。';
+        } else {
+            if (diagPreview) {
+                diagPreview.textContent = report;
+                diagPreview.hidden = false;
+            }
+            if (diagStatus) diagStatus.textContent = '当前环境无法直接写入剪贴板，已在下方展示脱敏摘要供手动复制。';
+        }
+    });
+    root.querySelector('[data-diagnostics-clear]')?.addEventListener('click', () => {
+        diagnostics?.clear();
+        if (diagPreview) {
+            diagPreview.hidden = true;
+            diagPreview.textContent = '';
+        }
+        if (diagStatus) diagStatus.textContent = '已清空本地统计与诊断记录。';
+        renderDiagnosticsUI();
+    });
+
     renderKernelUI();
 }
 
@@ -366,6 +535,7 @@ export async function activate() {
 export async function disable() {
     const activeKernel = kernel;
     kernel = undefined;
+    diagnostics = undefined;
     activeTab = null;
     if (globalThis[INTERCEPTOR]) delete globalThis[INTERCEPTOR];
     if (activeKernel) await activeKernel.stop();
