@@ -1,6 +1,8 @@
 import { chat_completion_sources, createGenerationParameters, getChatCompletionModel, oai_settings } from '/scripts/openai.js';
 import { ToolManager } from '/scripts/tool-calling.js';
 import { createWorldInfoEntry } from '/scripts/world-info.js'; // SillyTavern 1.19.0 host API
+import { shouldSendOnEnter } from '/scripts/RossAscends-mods.js';
+import { default_avatar, default_user_avatar, user_avatar } from '/script.js';
 import { createDiagnostics } from './core/diagnostics.js';
 import { createWorkbenchKernel } from './core/kernel.js';
 import { attachPopupResize } from './core/popup-shell.js';
@@ -8,7 +10,7 @@ import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.8.0';
+const PLUGIN_VERSION = '0.9.0';
 const INTERCEPTOR = 'worldbookWorkbench_interceptGeneration';
 const MODULES_TAB_ID = '__modules__';
 
@@ -51,8 +53,8 @@ async function saveBook(name, book) {
     await ctx().saveWorldInfo(name, book, true);
 }
 
-async function fetchChatCompletions(generate_data, signal) {
-    const response = await fetch('/api/backends/chat-completions/generate', {
+async function fetchChatCompletions(generate_data, signal, transport = (url, options) => fetch(url, options)) {
+    const response = await transport('/api/backends/chat-completions/generate', {
         method: 'POST',
         headers: ctx().getRequestHeaders(),
         body: JSON.stringify(generate_data),
@@ -87,6 +89,17 @@ function createKernelInstance() {
         createGenerationParameters,
         invokeFunctionTool: (name, args) => ToolManager.invokeFunctionTool(name, args),
         fetchChatCompletions,
+        shouldSendOnEnter,
+        getChatSpeakers: ({ name1, name2, characterId, characters, getThumbnailUrl }) => {
+            const characterAvatar = characters[characterId]?.avatar;
+            return {
+                user: { name: name1, avatar: user_avatar ? getThumbnailUrl('persona', user_avatar) : default_user_avatar },
+                assistant: {
+                    name: name2,
+                    avatar: characterAvatar && characterAvatar !== 'none' ? getThumbnailUrl('avatar', characterAvatar) : default_avatar,
+                },
+            };
+        },
         storage: globalThis.localStorage,
     };
 
@@ -182,6 +195,15 @@ function createKernelInstance() {
         description: '通过酒馆服务端内存缓冲流式回复，防止弱网波动或页面暂停断流，普通聊天与角色卡批量通用。',
         defaultEnabled: false,
         load: () => import('./modules/stream-buffer/index.js'),
+    });
+
+    instance.registerModule({
+        id: 'temporary_floor',
+        title: '临时楼层',
+        tabLabel: '临时楼层',
+        description: '在指定楼层后临时收发，折叠下方楼层，支持编辑提示词和复制回复。',
+        defaultEnabled: false,
+        load: () => import('./modules/temporary-floor/index.js'),
     });
 
     return instance;
