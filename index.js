@@ -8,7 +8,7 @@ import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.8.0';
+const PLUGIN_VERSION = '0.9.0';
 const INTERCEPTOR = 'worldbookWorkbench_interceptGeneration';
 const MODULES_TAB_ID = '__modules__';
 
@@ -51,8 +51,8 @@ async function saveBook(name, book) {
     await ctx().saveWorldInfo(name, book, true);
 }
 
-async function fetchChatCompletions(generate_data, signal) {
-    const response = await fetch('/api/backends/chat-completions/generate', {
+async function fetchChatCompletions(generate_data, signal, transport = (url, options) => fetch(url, options)) {
+    const response = await transport('/api/backends/chat-completions/generate', {
         method: 'POST',
         headers: ctx().getRequestHeaders(),
         body: JSON.stringify(generate_data),
@@ -182,6 +182,15 @@ function createKernelInstance() {
         description: '通过酒馆服务端内存缓冲流式回复，防止弱网波动或页面暂停断流，普通聊天与角色卡批量通用。',
         defaultEnabled: false,
         load: () => import('./modules/stream-buffer/index.js'),
+    });
+
+    instance.registerModule({
+        id: 'temporary_floor',
+        title: '临时楼层',
+        tabLabel: '临时楼层',
+        description: '在指定楼层下临时发送，使用截至该楼的文字历史，回复只显示在临时楼层。',
+        defaultEnabled: false,
+        load: () => import('./modules/temporary-floor/index.js'),
     });
 
     return instance;

@@ -1,0 +1,60 @@
+#chat .wbw-temp-floor-trigger {
+    background: transparent;
+    color: inherit;
+    border: 0;
+    min-width: 24px;
+    min-height: 24px;
+    opacity: 0.75;
+}
+
+#chat .wbw-temp-floor-trigger:is(:hover, :focus-visible) {
+    opacity: 1;
+}
+
+#chat .wbw-temp-floor {
+    display: grid;
+    gap: 0.5em;
+    flex-shrink: 0;
+    margin: 0.4em 0.65em;
+    padding: 0.7em;
+    border: 1px dashed var(--SmartThemeQuoteColor);
+    border-radius: 0.5em;
+    background: var(--SmartThemeBlurTintColor);
+    color: var(--SmartThemeBodyColor);
+}
+
+#chat .wbw-temp-floor-heading,
+#chat .wbw-temp-floor-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5em;
+}
+
+#chat .wbw-temp-floor-heading {
+    justify-content: space-between;
+}
+
+#chat .wbw-temp-floor .menu_button {
+    margin: 0;
+    width: auto;
+    min-inline-size: 4em;
+    min-block-size: 36px;
+    padding-inline: 0.65em;
+    white-space: nowrap;
+}
+
+#chat .wbw-temp-floor textarea {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    resize: vertical;
+}
+
+#chat .wbw-temp-floor-reply {
+    border-top: 1px solid var(--SmartThemeBorderColor);
+    padding-top: 0.5em;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
