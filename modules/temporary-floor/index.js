@@ -44,16 +44,53 @@ async function copyReplyText(replyText) {
     return '已选中回复，请使用系统菜单复制。';
 }
 
-function createFloor() {
-    const form = el('form', '', 'wbw-temp-floor');
-    const heading = el('div', '', 'wbw-temp-floor-heading');
-    const title = el('strong');
-    const remove = el('button', '删除', 'menu_button');
-    remove.type = 'button';
-    remove.setAttribute('aria-label', '删除临时楼层');
-    heading.append(title, remove);
-    const cutoff = el('small', '', 'wbw-temp-floor-cutoff');
+function messageAction(icon, label) {
+    const button = el('button', '', `mes_button wbw-temp-action fa-solid fa-${icon}`);
+    button.type = 'button';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    return button;
+}
 
+function messageRow(speaker, role) {
+    const row = el('section', '', 'wbw-temp-message');
+    row.dataset.role = role;
+    const avatarWrapper = el('div', '', 'mesAvatarWrapper');
+    const avatar = el('div', '', 'avatar');
+    const image = el('img');
+    image.src = speaker.avatar;
+    image.alt = '';
+    avatar.append(image);
+    avatarWrapper.append(avatar);
+
+    const block = el('div', '', 'mes_block');
+    const heading = el('div', '', 'ch_name flex-container justifySpaceBetween');
+    const identity = el('div', '', 'wbw-temp-identity');
+    identity.append(el('span', speaker.name, 'name_text'));
+    const actions = el('div', '', 'mes_buttons');
+    heading.append(identity, actions);
+    const text = el('div', '', 'mes_text wbw-temp-message-text');
+    block.append(heading, text);
+    row.append(avatarWrapper, block);
+    return { row, block, identity, actions, text };
+}
+
+function createFloor(speakers) {
+    const form = el('form', '', 'wbw-temp-floor');
+    form.setAttribute('aria-label', '临时楼层');
+    const outgoing = messageRow(speakers.user, 'user');
+    outgoing.row.setAttribute('aria-label', '临时发送');
+    outgoing.text.hidden = true;
+    const title = el('small', '临时', 'wbw-temp-tag');
+    outgoing.identity.append(title);
+    const edit = messageAction('pencil', '编辑临时消息和提示词');
+    edit.hidden = true;
+    const remove = messageAction('trash-can', '删除临时楼层');
+    outgoing.actions.append(edit, remove);
+    const cutoff = el('small', '', 'wbw-temp-floor-cutoff');
+    outgoing.block.insertBefore(cutoff, outgoing.text);
+
+    const editor = el('div', '', 'wbw-temp-editor');
     const promptDetails = el('details', '', 'wbw-temp-floor-prompt');
     const prompt = el('textarea', '', 'text_pole');
     prompt.rows = 2;
@@ -69,22 +106,45 @@ function createFloor() {
     const actions = el('div', '', 'wbw-temp-floor-actions');
     const send = el('button', '发送', 'menu_button');
     send.type = 'submit';
+    const cancel = el('button', '取消编辑', 'menu_button');
+    cancel.type = 'button';
+    cancel.hidden = true;
+    actions.append(send, cancel);
+    editor.append(promptDetails, input, actions);
+
     const status = el('small');
     status.setAttribute('role', 'status');
-    actions.append(send, status);
-    const reply = el('section', '', 'wbw-temp-floor-reply');
-    reply.hidden = true;
-    reply.setAttribute('aria-label', '临时回复');
-    const replyHeading = el('div', '', 'wbw-temp-floor-heading');
-    const copy = el('button', '复制回复', 'menu_button');
-    copy.type = 'button';
-    replyHeading.append(el('strong', '临时回复'), copy);
-    const replyText = el('div', '', 'wbw-temp-floor-reply-text');
-    replyText.setAttribute('aria-live', 'polite');
-    reply.append(replyHeading, replyText);
+    outgoing.block.append(editor, status);
+    const incoming = messageRow(speakers.assistant, 'assistant');
+    incoming.row.hidden = true;
+    incoming.row.setAttribute('aria-label', '临时回复');
+    incoming.identity.append(el('small', '临时回复', 'wbw-temp-tag'));
+    incoming.text.classList.add('wbw-temp-floor-reply-text');
+    incoming.text.setAttribute('aria-live', 'polite');
+    const copy = messageAction('copy', '复制回复');
+    incoming.actions.append(copy);
 
-    form.append(heading, cutoff, promptDetails, input, actions, reply);
-    return { form, title, cutoff, remove, prompt, input, send, status, reply, replyText, copy };
+    form.append(outgoing.row, incoming.row);
+    return {
+        form, title, cutoff, remove, edit, cancel, editor, prompt, input, send, status,
+        sentText: outgoing.text,
+        reply: incoming.row,
+        replyText: incoming.text,
+        copy,
+    };
+}
+
+function setEditing(floor, editing) {
+    floor.editor.hidden = !editing;
+    floor.sentText.hidden = editing;
+    floor.edit.hidden = editing || Boolean(floor.request);
+}
+
+function showEditor(floor) {
+    if (floor.request) return;
+    floor.cancel.hidden = floor.reply.hidden;
+    setEditing(floor, true);
+    floor.input.focus();
 }
 
 export function mount(modCtx) {
@@ -117,7 +177,7 @@ export function mount(modCtx) {
             return;
         }
         if (row.nextElementSibling !== floor.form) row.after(floor.form);
-        floor.title.textContent = `临时楼层 · 接在 #${index} 后`;
+        floor.title.textContent = `临时 · #${index} 后`;
         const laterFloors = current.chat.length - index - 1;
         floor.cutoff.hidden = laterFloors === 0;
         floor.cutoff.textContent = `已折叠下方 ${laterFloors} 楼，删除临时楼层后恢复显示。`;
@@ -138,14 +198,16 @@ export function mount(modCtx) {
             return;
         }
         const controller = new AbortController();
+        const prompt = target.prompt.value;
         target.request = controller;
-        target.input.readOnly = true;
-        target.prompt.readOnly = true;
         target.send.disabled = true;
+        target.cancel.hidden = true;
+        target.sentText.textContent = input;
+        setEditing(target, false);
         target.status.textContent = '正在生成…';
         target.reply.hidden = true;
         try {
-            const messages = createTemporaryMessages(current.chat, target.anchor, input, target.prompt.value);
+            const messages = createTemporaryMessages(current.chat, target.anchor, input, prompt);
             const content = await requestTemporaryReply(modCtx.hostApis, current, messages, controller.signal);
             if (controller.signal.aborted || !modCtx.isCurrent() || floor !== target) return;
             if (findAnchor(ctx(), target) < 0) {
@@ -153,18 +215,19 @@ export function mount(modCtx) {
                 return;
             }
             target.replyText.textContent = content;
+            target.sentPrompt = prompt;
             target.reply.hidden = false;
             target.status.textContent = '已回复';
             modCtx.track('send');
         } catch (error) {
             if (!controller.signal.aborted && floor === target) {
+                setEditing(target, true);
                 target.status.textContent = error.message || '发送失败，请重试。';
             }
         } finally {
             target.request = undefined;
-            target.input.readOnly = false;
-            target.prompt.readOnly = false;
             target.send.disabled = false;
+            target.edit.hidden = !target.editor.hidden;
         }
     }
 
@@ -177,14 +240,32 @@ export function mount(modCtx) {
         const anchor = current.chat[Number(row.getAttribute('mesid'))];
         if (!anchor || !current.chatId || current.characterId == null || current.groupId) return;
         if (floor?.anchor === anchor) {
-            floor.input.focus();
+            showEditor(floor);
             return;
         }
 
         removeFloor();
-        const target = floor = { ...createFloor(), anchor, trigger, chatId: current.chatId, characterId: current.characterId };
+        const speakers = modCtx.hostApis.getChatSpeakers(current);
+        const target = floor = { ...createFloor(speakers), anchor, trigger, chatId: current.chatId, characterId: current.characterId };
         target.remove.addEventListener('click', () => removeFloor(true));
+        target.edit.addEventListener('click', () => showEditor(target));
+        target.cancel.addEventListener('click', () => {
+            target.input.value = target.sentText.textContent;
+            target.prompt.value = target.sentPrompt;
+            setEditing(target, false);
+            target.edit.focus();
+        });
         target.form.addEventListener('submit', event => void sendTemporaryMessage(event, target));
+        target.form.addEventListener('keydown', event => {
+            if (event.key !== 'Enter') return;
+            // Keep Tavern's main-chat continue and regenerate shortcuts out of this editor.
+            event.stopPropagation();
+            if (event.target !== target.input || event.isComposing || event.shiftKey || event.altKey || event.metaKey) return;
+            if (modCtx.hostApis.shouldSendOnEnter()) {
+                event.preventDefault();
+                target.send.click();
+            }
+        });
         target.copy.addEventListener('click', async () => {
             const outcome = await copyReplyText(target.replyText);
             if (floor === target && !target.request) target.status.textContent = outcome;

@@ -12,31 +12,99 @@
 }
 
 #chat .wbw-temp-floor {
-    display: grid;
-    gap: 0.5em;
     flex-shrink: 0;
-    margin: 0.4em 0.65em;
-    padding: 0.7em;
-    border: 1px dashed var(--SmartThemeQuoteColor);
-    border-radius: 0.5em;
-    background: var(--SmartThemeBlurTintColor);
-    color: var(--SmartThemeBodyColor);
+    min-width: 0;
 }
 
 #chat > .wbw-temp-floor ~ .mes[mesid] {
     display: none !important;
 }
 
-#chat .wbw-temp-floor-heading,
+#chat .wbw-temp-floor [hidden] {
+    display: none !important;
+}
+
+/* Reuse the host's message children and theme while keeping these rows out of .mes queries. */
+#chat .wbw-temp-message {
+    display: flex;
+    align-items: flex-start;
+    padding: 10px 10px 0;
+    width: 100%;
+    color: var(--SmartThemeBodyColor);
+}
+
+#chat .wbw-temp-message .mes_block {
+    min-width: 0;
+}
+
+#chat .wbw-temp-message .mes_buttons {
+    flex: 0 0 auto;
+}
+
+#chat .wbw-temp-identity {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 0.45em;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+#chat .wbw-temp-tag,
+#chat .wbw-temp-floor-cutoff {
+    opacity: 0.7;
+    font-weight: normal;
+}
+
+#chat .wbw-temp-action {
+    background: transparent;
+    color: inherit;
+    border: 0;
+    min-width: 28px;
+    min-height: 28px;
+    opacity: 0.7;
+}
+
+#chat .wbw-temp-action:is(:hover, :focus-visible) {
+    opacity: 1;
+}
+
+body.bubblechat #chat .wbw-temp-message {
+    padding: 10px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 10px;
+    margin-bottom: 5px;
+    background-color: var(--SmartThemeBotMesBlurTintColor);
+}
+
+body.bubblechat #chat .wbw-temp-message[data-role="user"] {
+    background-color: var(--SmartThemeUserMesBlurTintColor);
+}
+
+body.documentstyle #chat .wbw-temp-message {
+    padding: 5px 10px 0;
+}
+
+body.documentstyle #chat .wbw-temp-message :is(.mesAvatarWrapper, .name_text) {
+    display: none;
+}
+
+body.documentstyle #chat .wbw-temp-message-text {
+    padding: 0;
+    margin-left: 20px;
+}
+
+#chat .wbw-temp-editor:not([hidden]) {
+    display: grid;
+    gap: 0.4em;
+    padding-block: 5px;
+}
+
 #chat .wbw-temp-floor-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.5em;
-}
-
-#chat .wbw-temp-floor-heading {
-    justify-content: space-between;
 }
 
 #chat .wbw-temp-floor .menu_button {
@@ -64,17 +132,7 @@
     margin-top: 0.4em;
 }
 
-#chat .wbw-temp-floor-cutoff {
-    opacity: 0.8;
-}
-
-#chat .wbw-temp-floor-reply {
-    border-top: 1px solid var(--SmartThemeBorderColor);
-    padding-top: 0.5em;
-}
-
-#chat .wbw-temp-floor-reply-text {
-    margin-top: 0.5em;
+#chat .wbw-temp-message-text {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     user-select: text;

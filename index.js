@@ -1,6 +1,8 @@
 import { chat_completion_sources, createGenerationParameters, getChatCompletionModel, oai_settings } from '/scripts/openai.js';
 import { ToolManager } from '/scripts/tool-calling.js';
 import { createWorldInfoEntry } from '/scripts/world-info.js'; // SillyTavern 1.19.0 host API
+import { shouldSendOnEnter } from '/scripts/RossAscends-mods.js';
+import { default_avatar, default_user_avatar, user_avatar } from '/script.js';
 import { createDiagnostics } from './core/diagnostics.js';
 import { createWorkbenchKernel } from './core/kernel.js';
 import { attachPopupResize } from './core/popup-shell.js';
@@ -87,6 +89,17 @@ function createKernelInstance() {
         createGenerationParameters,
         invokeFunctionTool: (name, args) => ToolManager.invokeFunctionTool(name, args),
         fetchChatCompletions,
+        shouldSendOnEnter,
+        getChatSpeakers: ({ name1, name2, characterId, characters, getThumbnailUrl }) => {
+            const characterAvatar = characters[characterId]?.avatar;
+            return {
+                user: { name: name1, avatar: user_avatar ? getThumbnailUrl('persona', user_avatar) : default_user_avatar },
+                assistant: {
+                    name: name2,
+                    avatar: characterAvatar && characterAvatar !== 'none' ? getThumbnailUrl('avatar', characterAvatar) : default_avatar,
+                },
+            };
+        },
         storage: globalThis.localStorage,
     };
 
