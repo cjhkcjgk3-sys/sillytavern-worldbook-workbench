@@ -21,6 +21,18 @@ test('临时请求只包含目标及其上方的可用文字，保留原聊天�
     assert.throws(() => createTemporaryMessages(chat, structuredClone(anchor), '临时输入'), /原楼层已移除/);
 });
 
+test('用当前编辑的提示词作为系统消息，保留原文并跳过空白提示词', () => {
+    const anchor = { mes: '锚点' };
+    const chat = [anchor, { mes: '下方正文', extra: { memory: '下方摘要' } }];
+    const prompt = '  保留缩进\n{{lastMessage}}';
+    assert.deepEqual(createTemporaryMessages(chat, anchor, '临时输入', prompt), [
+        { role: 'system', content: prompt },
+        { role: 'assistant', content: '锚点' },
+        { role: 'user', content: '临时输入' },
+    ]);
+    assert.equal(createTemporaryMessages(chat, anchor, '临时输入', ' \n ').length, 2);
+});
+
 const context = { mainApi: 'openai' };
 
 test('沿用模型连接，隔离可覆盖请求的配置和工具', async () => {

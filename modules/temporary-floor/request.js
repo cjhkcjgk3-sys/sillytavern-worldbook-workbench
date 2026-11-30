@@ -1,4 +1,4 @@
-export function createTemporaryMessages(chat, anchor, input) {
+export function createTemporaryMessages(chat, anchor, input, prompt = '') {
     const index = chat.indexOf(anchor);
     if (index < 0) throw new Error('原楼层已移除，请重新选择楼层。');
 
@@ -8,6 +8,7 @@ export function createTemporaryMessages(chat, anchor, input) {
             role: message.is_user ? 'user' : 'assistant',
             content: message.mes,
         }));
+    if (prompt.trim()) messages.unshift({ role: 'system', content: prompt });
     messages.push({ role: 'user', content: input });
     return messages;
 }

@@ -188,7 +188,7 @@ function createKernelInstance() {
         id: 'temporary_floor',
         title: '临时楼层',
         tabLabel: '临时楼层',
-        description: '在指定楼层下临时发送，使用截至该楼的文字历史，回复只显示在临时楼层。',
+        description: '在指定楼层后临时收发，折叠下方楼层，支持编辑提示词和复制回复。',
         defaultEnabled: false,
         load: () => import('./modules/temporary-floor/index.js'),
     });

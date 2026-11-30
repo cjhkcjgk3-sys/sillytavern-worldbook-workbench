@@ -22,14 +22,44 @@ function addTrigger(row) {
     actions.append(button);
 }
 
+async function copyReplyText(replyText) {
+    try {
+        if (navigator.clipboard) {
+            await navigator.clipboard.writeText(replyText.textContent);
+            return '已复制回复';
+        }
+    } catch { /* HTTP or WebView clipboard access can be unavailable. */ }
+    const selection = document.getSelection();
+    if (!replyText.isConnected || !selection) return '无法自动复制，请长按回复复制。';
+    const range = document.createRange();
+    range.selectNodeContents(replyText);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    try {
+        if (document.execCommand('copy')) {
+            selection.removeAllRanges();
+            return '已复制回复';
+        }
+    } catch { /* Leave the text selected for manual copying. */ }
+    return '已选中回复，请使用系统菜单复制。';
+}
+
 function createFloor() {
     const form = el('form', '', 'wbw-temp-floor');
     const heading = el('div', '', 'wbw-temp-floor-heading');
     const title = el('strong');
-    const close = el('button', '关闭', 'menu_button');
-    close.type = 'button';
-    close.setAttribute('aria-label', '关闭临时楼层');
-    heading.append(title, close);
+    const remove = el('button', '删除', 'menu_button');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', '删除临时楼层');
+    heading.append(title, remove);
+    const cutoff = el('small', '', 'wbw-temp-floor-cutoff');
+
+    const promptDetails = el('details', '', 'wbw-temp-floor-prompt');
+    const prompt = el('textarea', '', 'text_pole');
+    prompt.rows = 2;
+    prompt.setAttribute('aria-label', '临时提示词');
+    prompt.placeholder = '例如：按角色口吻回答';
+    promptDetails.append(el('summary', '提示词（选填）'), prompt);
 
     const input = el('textarea', '', 'text_pole');
     input.rows = 3;
@@ -42,12 +72,19 @@ function createFloor() {
     const status = el('small');
     status.setAttribute('role', 'status');
     actions.append(send, status);
-    const reply = el('div', '', 'wbw-temp-floor-reply');
+    const reply = el('section', '', 'wbw-temp-floor-reply');
     reply.hidden = true;
     reply.setAttribute('aria-label', '临时回复');
-    reply.setAttribute('aria-live', 'polite');
-    form.append(heading, input, actions, reply);
-    return { form, title, close, input, send, status, reply };
+    const replyHeading = el('div', '', 'wbw-temp-floor-heading');
+    const copy = el('button', '复制回复', 'menu_button');
+    copy.type = 'button';
+    replyHeading.append(el('strong', '临时回复'), copy);
+    const replyText = el('div', '', 'wbw-temp-floor-reply-text');
+    replyText.setAttribute('aria-live', 'polite');
+    reply.append(replyHeading, replyText);
+
+    form.append(heading, cutoff, promptDetails, input, actions, reply);
+    return { form, title, cutoff, remove, prompt, input, send, status, reply, replyText, copy };
 }
 
 export function mount(modCtx) {
@@ -72,7 +109,8 @@ export function mount(modCtx) {
 
     function positionFloor() {
         if (!floor) return;
-        const index = findAnchor(ctx(), floor);
+        const current = ctx();
+        const index = findAnchor(current, floor);
         const row = index < 0 ? null : chatNode.querySelector(`:scope > .mes[mesid="${index}"]`);
         if (!row) {
             removeFloor();
@@ -80,6 +118,9 @@ export function mount(modCtx) {
         }
         if (row.nextElementSibling !== floor.form) row.after(floor.form);
         floor.title.textContent = `临时楼层 · 接在 #${index} 后`;
+        const laterFloors = current.chat.length - index - 1;
+        floor.cutoff.hidden = laterFloors === 0;
+        floor.cutoff.textContent = `已折叠下方 ${laterFloors} 楼，删除临时楼层后恢复显示。`;
     }
 
     async function sendTemporaryMessage(event, target) {
@@ -99,18 +140,19 @@ export function mount(modCtx) {
         const controller = new AbortController();
         target.request = controller;
         target.input.readOnly = true;
+        target.prompt.readOnly = true;
         target.send.disabled = true;
         target.status.textContent = '正在生成…';
         target.reply.hidden = true;
         try {
-            const messages = createTemporaryMessages(current.chat, target.anchor, input);
+            const messages = createTemporaryMessages(current.chat, target.anchor, input, target.prompt.value);
             const content = await requestTemporaryReply(modCtx.hostApis, current, messages, controller.signal);
             if (controller.signal.aborted || !modCtx.isCurrent() || floor !== target) return;
             if (findAnchor(ctx(), target) < 0) {
                 removeFloor();
                 return;
             }
-            target.reply.textContent = content;
+            target.replyText.textContent = content;
             target.reply.hidden = false;
             target.status.textContent = '已回复';
             modCtx.track('send');
@@ -121,6 +163,7 @@ export function mount(modCtx) {
         } finally {
             target.request = undefined;
             target.input.readOnly = false;
+            target.prompt.readOnly = false;
             target.send.disabled = false;
         }
     }
@@ -140,8 +183,12 @@ export function mount(modCtx) {
 
         removeFloor();
         const target = floor = { ...createFloor(), anchor, trigger, chatId: current.chatId, characterId: current.characterId };
-        target.close.addEventListener('click', () => removeFloor(true));
+        target.remove.addEventListener('click', () => removeFloor(true));
         target.form.addEventListener('submit', event => void sendTemporaryMessage(event, target));
+        target.copy.addEventListener('click', async () => {
+            const outcome = await copyReplyText(target.replyText);
+            if (floor === target && !target.request) target.status.textContent = outcome;
+        });
         positionFloor();
         target.input.focus();
     }
@@ -176,7 +223,7 @@ export function mount(modCtx) {
     element.dataset.modulePanel = modCtx.id;
     element.classList.add('wbw-card');
     element.append(el('p', '回到单人聊天，打开目标楼层的「…」菜单，点「＋」插入临时楼层。'));
-    element.append(el('p', '临时发送使用截至该楼的可见文字历史，关闭临时楼层即可清除草稿和回复。'));
+    element.append(el('p', '临时楼层可以编辑提示词和复制回复。下方楼层会暂时折叠，删除临时楼层后恢复显示。'));
     modCtx.mountPanel(element);
 
     return {
