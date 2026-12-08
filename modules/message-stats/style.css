@@ -1,0 +1,15 @@
+#chat .tokenCounterDisplay.wbw-ms-native-hidden {
+    display: none !important;
+}
+#chat .wbw-ms-count {
+    display: block;
+    max-width: 100%;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    text-align: center;
+    font-size: 0.75em;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.8;
+    cursor: pointer;
+}

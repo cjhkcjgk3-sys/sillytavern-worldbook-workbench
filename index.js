@@ -8,7 +8,7 @@ import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.8.0';
+const PLUGIN_VERSION = '0.9.0';
 const INTERCEPTOR = 'worldbookWorkbench_interceptGeneration';
 const MODULES_TAB_ID = '__modules__';
 
@@ -182,6 +182,15 @@ function createKernelInstance() {
         description: '通过酒馆服务端内存缓冲流式回复，防止弱网波动或页面暂停断流，普通聊天与角色卡批量通用。',
         defaultEnabled: false,
         load: () => import('./modules/stream-buffer/index.js'),
+    });
+
+    instance.registerModule({
+        id: 'message_stats',
+        title: '消息统计增强',
+        tabLabel: '消息统计',
+        description: '正文与思维链独立计数，流式生成及编辑时实时更新，直接增强楼层原有统计区域。',
+        defaultEnabled: false,
+        load: () => import('./modules/message-stats/index.js'),
     });
 
     return instance;
@@ -442,7 +451,7 @@ function mount() {
     menuEntry.dataset.worldbookWorkbench = '';
     menuEntry.tabIndex = 0;
     menuEntry.setAttribute('role', 'button');
-    menuEntry.append(el('i', undefined, 'fa-lg fa-solid fa-book'), el('span', '世界书协作工作台'));
+    menuEntry.append(el('i', undefined, 'fa-lg fa-solid fa-book'), el('span', '酒馆工作台'));
     menuEntry.addEventListener('click', event => {
         event.stopPropagation();
         void showWorkbench();
@@ -464,7 +473,7 @@ function mount() {
     root.id = 'worldbook-workbench';
     root.innerHTML = `<div class="wbw-header">
             <div class="wbw-title-row">
-                <h3 class="wbw-title">工作台</h3>
+                <h3 class="wbw-title">酒馆工作台</h3>
                 <span class="wbw-badge" data-tone="info" data-module-summary></span>
             </div>
             <div class="wbw-tabs" role="tablist" aria-label="功能模块切换" data-workbench-tabs></div>
