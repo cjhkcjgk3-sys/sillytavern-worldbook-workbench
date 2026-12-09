@@ -19,6 +19,7 @@ import {
     updateRoleNames,
 } from './roleBatchState.js';
 import { createRoleBatchRunner, parseRoleNames } from './roleBatch.js';
+import { libraryUpdateFingerprint, planLibraryUpdate } from './libraryUpdate.js';
 import { createRoleNameMatcher } from './roleName.js';
 import { createErrorRecord } from '../core/logger.js';
 import { parseTagInput, extractTagContents, removeTagContents, applyTagFilters } from './tagFilters.js';
@@ -33,7 +34,7 @@ import {
     matchRoleImage,
     setRoleImageDisabled,
 } from './roleImageLibrary.js';
-import { LEGACY_SETTINGS_KEY, SETTINGS_KEY, resolveExtensionSettings } from '../core/identity.js';
+import { LEGACY_SETTINGS_KEY, SETTINGS_KEY, RECOVERY_KEY, resolveExtensionSettings } from '../core/identity.js';
 
 export const PLUGIN_DISPLAY_NAME = '角色卡批量生成器';
 
@@ -45,6 +46,7 @@ export function initNovelUI(host, options = {}) {
     let disposed = false;
     let cleanupHelp = null;
     let fileOperation = false;
+    let pendingLibraryUpdate = null;
     let roleCorrection = false;
     const extensionName = SETTINGS_KEY;
 
@@ -702,7 +704,7 @@ export function initNovelUI(host, options = {}) {
     }
 
     async function startGeneration(singleTarget = null) {
-        if (fileOperation) return;
+        if (fileOperation || pendingLibraryUpdate) return;
         const target = singleTarget && (singleTarget.id || singleTarget.name) ? singleTarget : null;
         commitRosterInput();
         try {
@@ -883,6 +885,9 @@ export function initNovelUI(host, options = {}) {
         fileOperation = true;
         updateUI();
         try {
+            const confirm = host.getContext()?.Popup?.show?.confirm;
+            if (typeof confirm !== 'function') throw new Error('无法显示确认窗口，未清空图片库');
+            if (!(await confirm('清空图片库', '这会删除当前图片库中的图片文件。若只是更新名单或图片，请使用“预览更新名单和图片”。确定清空？'))) return;
             const result = await clearRoleImageLibrary(settings.roleImageLibrary, host);
             settings.roleImageLibrary = result.library;
             resetChecklistPicker();
@@ -897,6 +902,237 @@ export function initNovelUI(host, options = {}) {
         } finally {
             fileOperation = false;
             updateUI();
+        }
+    }
+
+    const LIBRARY_BACKUP_KEY = 'st-role-card-batch:library-update-backup:v1';
+    const LIBRARY_STAGE_KEY = 'st-role-card-batch:library-update-staged:v1';
+
+    function stagedPaths() {
+        const data = JSON.parse(localStorage.getItem(LIBRARY_STAGE_KEY) || '[]');
+        if (!Array.isArray(data) || data.some(path => typeof path !== 'string')) throw new Error('暂存图片记录无效');
+        return data;
+    }
+
+    async function cleanupStagedImages() {
+        if (fileOperation || settings.isRunning) return;
+        fileOperation = true;
+        updateUI();
+        try {
+            const backup = JSON.parse(localStorage.getItem(LIBRARY_BACKUP_KEY) || 'null');
+            const kept = new Set();
+            for (const library of [settings.roleImageLibrary, backup?.settings?.roleImageLibrary]) {
+                for (const item of library?.items || []) for (const path of [item.path, item.thumbPath]) if (path) kept.add(path);
+            }
+            const candidates = stagedPaths().filter(path => !kept.has(path));
+            const result = await clearRoleImageLibrary({ items: candidates.map(path => ({ path })) }, host);
+            if (result.failed) localStorage.setItem(LIBRARY_STAGE_KEY, JSON.stringify(result.library.items.map(item => item.path)));
+            else localStorage.removeItem(LIBRARY_STAGE_KEY);
+            toastr.info(result.failed ? `清理完成，${result.failed} 张暂存图片未能清理` : `已清理 ${result.deleted} 张未使用的暂存图片`);
+        } catch (error) { toastr.warning(`暂存图片未清理：${error.message}`); }
+        finally { fileOperation = false; updateUI(); }
+    }
+
+    function updateFingerprint() {
+        return libraryUpdateFingerprint({ identity: host.snapshot().identity, roster: settings.roleNames,
+            batch: currentChatBatch(), batches: settings.roleBatches, archive: settings.roleArchive,
+            parked: settings.roleParked, library: settings.roleImageLibrary });
+    }
+
+    function recoverySnapshot() {
+        const entries = {};
+        for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (key === RECOVERY_KEY || key?.startsWith(`${RECOVERY_KEY}:chat:`)) entries[key] = localStorage.getItem(key);
+        }
+        return entries;
+    }
+
+    function restoreRecoverySnapshot(entries) {
+        for (const key of Object.keys(recoverySnapshot())) localStorage.removeItem(key);
+        for (const [key, value] of Object.entries(entries)) localStorage.setItem(key, value);
+    }
+
+    function showLibraryUpdate(plan) {
+        const names = (values) => values.length ? values.map(escapeHtml).join('、') : '无';
+        const images = plan.images.map(({ name, item, reason }) => {
+            const old = matchRoleImage(name, settings.roleImageLibrary).item;
+            const thumb = image => image ? `<img src="${escapeAttribute(image.thumbPath || image.path)}" alt="" loading="lazy" style="width:52px;height:52px;object-fit:contain">` : '无图';
+            return `<div class="rcb-role-status-row"><span>${escapeHtml(name)} ${reason ? escapeHtml(reason) : ''}</span><span>旧 ${thumb(old)} → 新 ${thumb(item)}</span></div>`;
+        }).join('');
+        $('#rcb-library-update-preview').html(`
+            <p>默认使用图片包的完整角色清单；可以修改下方名单，点“重新核对名单”。旧图片会保留；更新不会删除已有回复。</p>
+            <label for="rcb-library-update-roster">更新后的待核对名单（每行一个）</label>
+            <textarea id="rcb-library-update-roster" rows="5" style="width:100%">${escapeHtml(plan.desired.join('\n'))}</textarea>
+            <button type="button" id="rcb-library-update-recheck" class="menu_button">重新核对名单</button>
+            <small id="rcb-library-update-dirty" class="rcb-hint" style="display:none">名单已修改，请重新核对后才能应用。</small>
+            <details><summary>新增 ${plan.added.length}</summary>${names(plan.added)}</details>
+            <details><summary>移除待生成 ${plan.removed.length}</summary>${names(plan.removed)}</details>
+            <details><summary>新清单没有但保留完成记录 ${plan.protectedNames.length}</summary>${names(plan.protectedNames)}</details>
+            <details><summary>无图片 ${plan.missingImages.length}</summary>${names(plan.missingImages)}</details>
+            <details><summary>图片重名冲突 ${plan.ambiguousImages.length}</summary>${names(plan.ambiguousImages.map(x => x.name))}</details>
+            <details><summary>疑似重复角色 ${plan.duplicateNames.length}</summary>${names(plan.duplicateNames.map(pair => pair.join(' / ')))}</details>
+            <details><summary>疑似已完成角色的另一种写法 ${plan.suspicious.length}</summary>${names(plan.suspicious)}</details>
+            <details><summary>查看所有角色的新旧图片 ${plan.images.length}</summary>${images}</details>`).show();
+        $('#rcb-library-update-apply').prop('disabled', !!(plan.suspicious.length || plan.ambiguousImages.length || plan.duplicateNames.length));
+        $('#rcb-library-update-cancel').prop('disabled', false);
+        $('#rcb-library-update-actions').show();
+    }
+
+    async function discardLibraryUpdate() {
+        if (!pendingLibraryUpdate) return;
+        const candidate = pendingLibraryUpdate;
+        pendingLibraryUpdate = null;
+        try {
+            const result = await clearRoleImageLibrary(candidate.library, host);
+            if (result.failed) toastr.warning(`新图片中 ${result.failed} 张未能清理；原图片库未改变`);
+            else localStorage.removeItem(LIBRARY_STAGE_KEY);
+        } catch (error) { toastr.warning(`未能清理新图片：${error.message}；原图片库未改变`); }
+        $('#rcb-library-update-preview, #rcb-library-update-actions').hide();
+        fileOperation = false;
+        updateUI();
+    }
+
+    function recheckLibraryUpdate() {
+        if (!pendingLibraryUpdate) return;
+        try {
+            const plan = planLibraryUpdate({ roster: settings.roleNames, batch: currentChatBatch(), archive: settings.roleArchive,
+                oldLibrary: settings.roleImageLibrary, newLibrary: pendingLibraryUpdate.library,
+                desiredRoster: $('#rcb-library-update-roster').val() });
+            pendingLibraryUpdate.plan = plan;
+            showLibraryUpdate(plan);
+        } catch (error) { toastr.warning(error.message); }
+    }
+
+    async function previewLibraryUpdate(file) {
+        if (!file || fileOperation || settings.isRunning) return;
+        if (localStorage.getItem(LIBRARY_STAGE_KEY)) return toastr.warning('检测到上次更新的暂存图片，请先点“清理中断暂存”');
+        commitRosterInput();
+        const batch = currentChatBatch();
+        if (!batch || batch.identity !== host.snapshot().identity || batch.pending || batch.preview || host.snapshot().generating) {
+            toastr.warning('请打开原批次聊天，停止生成并处理未确认的回复后再更新');
+            return;
+        }
+        const before = updateFingerprint();
+        fileOperation = true;
+        updateUI();
+        let library = null;
+        try {
+            const uploaded = [];
+            localStorage.setItem(LIBRARY_STAGE_KEY, '[]');
+            const result = await importRoleImageZip(file, host, {
+                onProgress: ({ done, total }) => $('#rcb-role-image-library-summary').text(`准备新图片 ${done}/${total}…`),
+                onUploaded: path => { uploaded.push(path); localStorage.setItem(LIBRARY_STAGE_KEY, JSON.stringify(uploaded)); },
+            });
+            library = result.library;
+            if (disposed) throw new Error('模块已关闭，更新预览已取消');
+            if (result.skipped) throw new Error(`新图片包有 ${result.skipped} 项读取或保存失败，请修正后重试`);
+            if (updateFingerprint() !== before) throw new Error('聊天或原始数据发生变化，请重新预览');
+            const plan = planLibraryUpdate({ roster: settings.roleNames, batch: currentChatBatch(), archive: settings.roleArchive,
+                oldLibrary: settings.roleImageLibrary, newLibrary: library });
+            library.noImageNames = [...(settings.roleImageLibrary.noImageNames || [])];
+            pendingLibraryUpdate = { library, plan, before };
+            showLibraryUpdate(plan);
+        } catch (error) {
+            if (library) {
+                try { const result = await clearRoleImageLibrary(library, host); if (result.failed) toastr.warning(`有 ${result.failed} 张新图片未能清理`); else localStorage.removeItem(LIBRARY_STAGE_KEY); }
+                catch { toastr.warning('新图片清理未完成，原图片库未改变'); }
+            }
+            toastr.warning(error.message);
+            fileOperation = false;
+            updateUI();
+        } finally { $('#rcb-library-update-file').val(''); }
+    }
+
+    async function applyLibraryUpdate() {
+        const update = pendingLibraryUpdate;
+        if (!update || settings.isRunning || update.plan.suspicious.length || update.plan.ambiguousImages.length || update.plan.duplicateNames.length) return;
+        if (updateFingerprint() !== update.before || host.snapshot().generating) {
+            toastr.warning('聊天或原始数据发生变化，请取消并重新预览'); return;
+        }
+        $('#rcb-library-update-apply, #rcb-library-update-cancel').prop('disabled', true);
+        let backup;
+        try {
+            backup = { version: 1, time: Date.now(), settings: JSON.parse(JSON.stringify(settings)), recovery: recoverySnapshot() };
+            localStorage.setItem(LIBRARY_BACKUP_KEY, JSON.stringify(backup));
+            if (!localStorage.getItem(LIBRARY_BACKUP_KEY)) throw new Error('无法读取更新前备份');
+        } catch (error) {
+            $('#rcb-library-update-apply, #rcb-library-update-cancel').prop('disabled', false);
+            toastr.warning(`无法保存更新前备份，未应用更新：${error.message}`); return;
+        }
+        try {
+            settings.roleImageLibrary = update.library;
+            settings.roleNames = update.plan.next.join('\n');
+            roleRunner.saveInput({ strict: true });
+            backup.after = updateFingerprint();
+            backup.afterRecovery = recoverySnapshot();
+            localStorage.setItem(LIBRARY_BACKUP_KEY, JSON.stringify(backup));
+            if (settingsSaveTimer !== null) clearTimeout(settingsSaveTimer);
+            settingsSaveTimer = null;
+            await host.writeSettingsVerified(extensionName, settings);
+            localStorage.removeItem(LIBRARY_STAGE_KEY);
+            pendingLibraryUpdate = null;
+            $('#rcb-set-prompt').val(settings.roleNames);
+            $('#rcb-library-update-preview, #rcb-library-update-actions').hide();
+            resetChecklistPicker();
+            fileOperation = false;
+            updateUI();
+            toastr.success('更新已保存并回读核对；旧图片和更新前备份已保留。请回到原聊天刷新核对完成状态后再继续生成');
+        } catch (error) {
+            try {
+                settings = backup.settings;
+                restoreRecoverySnapshot(backup.recovery);
+                if (settingsSaveTimer !== null) clearTimeout(settingsSaveTimer);
+                settingsSaveTimer = null;
+                await host.writeSettingsVerified(extensionName, settings);
+                $('#rcb-library-update-cancel').prop('disabled', false);
+                toastr.warning(`未能完成更新，原设置已回读核对：${error.message}。请取消预览并核对旧数据`);
+            } catch (rollbackError) {
+                toastr.error(`保存状态未确认，已锁定操作，请保留备份并停止：${rollbackError.message}`);
+            }
+        }
+    }
+
+    async function restoreLibraryUpdate() {
+        if (fileOperation || settings.isRunning || host.snapshot().generating) return;
+        let before;
+        let recoveryBefore;
+        try {
+            const backup = JSON.parse(localStorage.getItem(LIBRARY_BACKUP_KEY) || 'null');
+            if (!backup?.settings || !backup?.recovery || !backup.after || !backup.afterRecovery) throw new Error('没有可自动恢复的更新备份');
+            if (updateFingerprint() !== backup.after) throw new Error('更新后名单、进度或图片库已变化，不能自动回退以免覆盖新进度');
+            if (JSON.stringify(recoverySnapshot()) !== JSON.stringify(backup.afterRecovery)) throw new Error('更新后的恢复记录已变化，不能自动回退');
+            before = JSON.parse(JSON.stringify(settings));
+            recoveryBefore = recoverySnapshot();
+            fileOperation = true;
+            updateUI();
+            const identity = host.snapshot().identity;
+            settings.roleImageLibrary = backup.settings.roleImageLibrary;
+            settings.roleNames = backup.settings.roleNames;
+            settings.totalChapters = backup.settings.totalChapters;
+            settings.roleBatches ??= {};
+            if (backup.settings.roleBatches?.[identity]) settings.roleBatches[identity] = backup.settings.roleBatches[identity];
+            else delete settings.roleBatches[identity];
+            settings.roleBatch = settings.roleBatches[identity] ?? null;
+            restoreRecoverySnapshot(backup.recovery);
+            await host.writeSettingsVerified(extensionName, settings);
+            $('#rcb-set-prompt').val(settings.roleNames);
+            resetChecklistPicker();
+            updateUI();
+            localStorage.removeItem(LIBRARY_BACKUP_KEY);
+            toastr.success('已提交恢复更新前的数据；请刷新后核对。新旧图片文件仍然保留');
+            fileOperation = false;
+            updateUI();
+        } catch (error) {
+            if (!before) { toastr.warning(error.message); return; }
+            try {
+                settings = before;
+                restoreRecoverySnapshot(recoveryBefore);
+                await host.writeSettingsVerified(extensionName, settings);
+                fileOperation = false;
+                updateUI();
+                toastr.warning(`恢复失败，更新后的数据已保留：${error.message}`);
+            } catch (rollbackError) { toastr.error(`恢复状态未确认，已锁定操作：${rollbackError.message}`); }
         }
     }
 
@@ -1580,7 +1816,7 @@ export function initNovelUI(host, options = {}) {
         $('#rcb-role-image-library-summary').text(
             imageCount ? `${imageLibrary.workName}：${imageCount} 张图片` : '尚未导入作品图片',
         );
-        $('#rcb-btn-role-image-import, #rcb-btn-role-image-clear, #rcb-role-image-file').prop('disabled', busy);
+        $('#rcb-btn-role-image-import, #rcb-btn-role-image-clear, #rcb-role-image-file, #rcb-library-update-open, #rcb-library-update-restore, #rcb-library-update-cleanup').prop('disabled', busy);
         if (batchMode) renderChecklistPicker();
         const archiveNames = Array.isArray(settings.roleArchive) ? settings.roleArchive : [];
         const archiveNameMatcher = getArchiveMatcher(archiveNames, imageLibrary?.workNames);
@@ -1929,6 +2165,18 @@ export function initNovelUI(host, options = {}) {
                                 <button type="button" id="rcb-btn-role-image-import" class="menu_button">📥 导入作品 ZIP</button>
                                 <button type="button" id="rcb-btn-role-image-clear" class="menu_button">🗑️ 清空图片库</button>
                                 <input id="rcb-role-image-file" type="file" accept=".zip,application/zip" hidden>
+                            </div>
+                            <div class="rcb-btn-row">
+                                <button type="button" id="rcb-library-update-open" class="menu_button">🔄 预览更新名单和图片</button>
+                                <button type="button" id="rcb-library-update-restore" class="menu_button">↩️ 恢复更新前</button>
+                                <button type="button" id="rcb-library-update-cleanup" class="menu_button">🧹 清理中断暂存</button>
+                                <input id="rcb-library-update-file" type="file" accept=".zip,application/zip" hidden>
+                            </div>
+                            <small class="rcb-hint">使用完整作品 ZIP：先预览，已完成角色和旧图片保留。恢复仅在更新后数据未再变化时可用。</small>
+                            <div id="rcb-library-update-preview" class="rcb-hint" style="display:none"></div>
+                            <div id="rcb-library-update-actions" class="rcb-btn-row" style="display:none">
+                                <button type="button" id="rcb-library-update-apply" class="menu_button">确认应用更新</button>
+                                <button type="button" id="rcb-library-update-cancel" class="menu_button">取消更新</button>
                             </div>
                             <small id="rcb-role-image-library-summary" class="rcb-hint">尚未导入作品图片</small>
                             <div class="rcb-btn-row">
@@ -2564,6 +2812,18 @@ export function initNovelUI(host, options = {}) {
             void importRoleImageFile(this.files?.[0]);
         });
         $('#rcb-btn-role-image-clear').on('click', clearRoleImages);
+        $('#rcb-library-update-open').on('click', () => {
+            if (!settings.isRunning && !fileOperation) $('#rcb-library-update-file').trigger('click');
+        });
+        $('#rcb-library-update-file').on('change', function () { void previewLibraryUpdate(this.files?.[0]); });
+        $('#rcb-library-update-preview').on('input', '#rcb-library-update-roster', () => {
+            $('#rcb-library-update-apply').prop('disabled', true);
+            $('#rcb-library-update-dirty').show();
+        }).on('click', '#rcb-library-update-recheck', recheckLibraryUpdate);
+        $('#rcb-library-update-apply').on('click', () => { void applyLibraryUpdate(); });
+        $('#rcb-library-update-cancel').on('click', () => { void discardLibraryUpdate(); });
+        $('#rcb-library-update-restore').on('click', () => { void restoreLibraryUpdate(); });
+        $('#rcb-library-update-cleanup').on('click', () => { void cleanupStagedImages(); });
         $('#rcb-btn-role-checklist-toggle').on('click', () => {
             checklistOpen = !checklistOpen;
             renderChecklistPicker(true);

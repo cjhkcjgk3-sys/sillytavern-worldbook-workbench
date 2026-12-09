@@ -30,6 +30,7 @@ export function createSillyTavernHost({
     jquery = (...args) => globalThis.jQuery(...args),
     extensionSettings = {},
     saveSettings = () => {},
+    saveAndReadSettings = null,
     mediaApi = null,
     roleImageStorage = null,
     swipeReply = null,
@@ -1337,6 +1338,17 @@ export function createSillyTavernHost({
             extensionSettings[name] ??= {};
             Object.assign(extensionSettings[name], value);
             saveSettings();
+        },
+        async writeSettingsVerified(name, value) {
+            if (typeof saveAndReadSettings !== 'function') throw new Error('当前酒馆无法核对设置落盘');
+            extensionSettings[name] ??= {};
+            Object.assign(extensionSettings[name], value);
+            const saved = await saveAndReadSettings(name);
+            for (const key of Object.keys(value)) {
+                if (JSON.stringify(saved?.[key]) !== JSON.stringify(value[key])) {
+                    throw new Error('酒馆保存结果与更新数据不一致');
+                }
+            }
         },
     };
 }

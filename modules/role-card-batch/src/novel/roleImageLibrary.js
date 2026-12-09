@@ -554,7 +554,7 @@ function formatSize(bytes) {
 export async function importRoleImageZip(
     file,
     host,
-    { makeThumbnail = createBrowserThumbnail, onProgress = () => {}, open = openArchive } = {},
+    { makeThumbnail = createBrowserThumbnail, onProgress = () => {}, onUploaded = () => {}, open = openArchive } = {},
 ) {
     if (!file?.name?.toLowerCase().endsWith('.zip')) throw new Error('请选择作品 ZIP 文件');
     if (file.size > MAX_ARCHIVE_BYTES) throw new Error(`ZIP 文件超过导入上限（${formatSize(MAX_ARCHIVE_BYTES)}）`);
@@ -630,7 +630,9 @@ export async function importRoleImageZip(
                 path = await host.uploadRoleImage(blob, id, extension);
                 if (!isManagedPath(path)) throw new Error('酒馆返回的图片路径不在插件图片库中');
                 uploadedPaths.push(path);
-            } catch {
+                try { onUploaded(path); } catch (error) { throw Object.assign(error, { stagingFatal: true }); }
+            } catch (error) {
+                if (error?.stagingFatal) throw error;
                 skipped++;
                 saveFailures++;
                 continue;
@@ -643,8 +645,10 @@ export async function importRoleImageZip(
                     if (isManagedPath(saved)) {
                         uploadedPaths.push(saved);
                         thumbPath = saved;
+                        try { onUploaded(saved); } catch (error) { throw Object.assign(error, { stagingFatal: true }); }
                     }
-                } catch {
+                } catch (error) {
+                    if (error?.stagingFatal) throw error;
                     // The list falls back to the original image when no thumbnail was saved.
                 }
             }

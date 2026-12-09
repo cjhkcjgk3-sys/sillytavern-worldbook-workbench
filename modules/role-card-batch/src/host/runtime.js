@@ -30,6 +30,16 @@ export async function createRoleBatchHost() {
     return createSillyTavernHost({
         extensionSettings: extensionsMod.extension_settings,
         saveSettings: tavern.saveSettingsDebounced,
+        saveAndReadSettings: async (name) => {
+            if (typeof tavern.saveSettings !== 'function') throw new Error('当前酒馆无法立即保存设置');
+            await tavern.saveSettings();
+            const response = await fetch('/api/settings/get', {
+                method: 'POST', cache: 'no-cache', headers: tavern.getRequestHeaders(), body: '{}',
+            });
+            if (!response.ok) throw new Error('无法重新读取酒馆设置');
+            const data = await response.json();
+            return JSON.parse(data.settings).extension_settings?.[name];
+        },
         mediaApi,
         roleImageStorage: {
             getBase64Async: tavernUtils.getBase64Async,

@@ -282,7 +282,7 @@ export function createRoleBatchRunner({
         restoredChats.add(slotKey);
         return current;
     }
-    function saveInput() {
+    function saveInput({ strict = false } = {}) {
         const batch = state();
         if (active || preparing) return;
         const settings = getSettings();
@@ -298,6 +298,7 @@ export function createRoleBatchRunner({
         } catch (error) {
             onError(error, { phase: 'save-input' });
             notify('warning', error.message);
+            if (strict) throw error;
         }
     }
     function assertCurrent(run) {
