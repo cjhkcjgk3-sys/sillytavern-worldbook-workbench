@@ -4,7 +4,7 @@
   "js": "index.js",
   "css": "style.css",
   "author": "Worldbook Workbench",
-  "version": "0.9.1",
+    "version": "0.9.2",
   "homePage": "https://github.com/cjhkcjgk3-sys/sillytavern-worldbook-workbench",
   "minimum_client_version": "1.19.0",
   "hooks": {

@@ -334,6 +334,9 @@ export function createRoleNameMatcher(names, workNames = []) {
                 // 同角色名但明确属于不同作品，直接返回 false，不再落入后缀回退。
                 return false;
             }
+            // With a known work, a suffix can be a different role (新泽西 / 泽西).
+            // Work-qualified forms have already been normalized into byKey above.
+            if (workKeys.length) return false;
             const compactTarget = compact(name);
             const candidates =
                 !parsed.work && parsed.key && parsed.key !== compactTarget

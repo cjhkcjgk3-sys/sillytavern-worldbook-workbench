@@ -16,9 +16,9 @@ export function libraryUpdateFingerprint({ identity, roster, batch, batches = {}
     return JSON.stringify({ identity, roster, batch: stableBatch(batch), batches: allBatches, archive, parked, library });
 }
 
-// A new package is a complete desired roster. Exact completed items remain in the batch
-// even when removed from the package, so their receipts and result pages stay identifiable.
-export function planLibraryUpdate({ roster, batch, archive, oldLibrary, newLibrary, desiredRoster }) {
+// The visible roster follows the desired list. Completed items removed from it must
+// be recorded in the archive before applying, while batch history retains receipts.
+export function planLibraryUpdate({ roster, batch, batches = {}, archive, oldLibrary, newLibrary, desiredRoster }) {
     const incoming = newLibrary?.checklist?.roles;
     if (!Array.isArray(incoming) || !incoming.length) throw new Error('新图片包没有可用的角色清单');
     if (!oldLibrary?.items?.length) throw new Error('请先确认当前作品图片库');
@@ -33,16 +33,26 @@ export function planLibraryUpdate({ roster, batch, archive, oldLibrary, newLibra
     if (!desired.length) throw new Error('更新名单为空，请填写至少一个角色');
     const desiredSet = new Set(desired);
     const currentSet = new Set(current);
-    const archived = createRoleNameMatcher(Array.isArray(archive) ? archive : [], workNames);
+    const completedRecords = [...(Array.isArray(archive) ? archive : [])];
+    for (const candidate of [batch, ...Object.values(batches || {})]) {
+        for (const item of [...(candidate?.items || []), ...(candidate?.history || [])]) {
+            if (item?.name && resolveRoleStatus(item).complete) completedRecords.push(item.name);
+        }
+    }
+    const archived = createRoleNameMatcher(completedRecords, workNames);
     const byName = new Map((batch?.items || []).map(item => [item.name, item]));
     const completed = current.filter(name => resolveRoleStatus(byName.get(name), archived.has(name)).complete);
     const completedSet = new Set(completed);
     const protectedNames = completed.filter(name => !desiredSet.has(name));
-    const next = [...desired, ...protectedNames];
+    const next = [...desired];
     const completedMatcher = createRoleNameMatcher(completed, workNames);
-    const exactArchive = new Set(Array.isArray(archive) ? archive : []);
+    const exactArchive = new Set(completedRecords);
+    const index = createRoleImageIndex(newLibrary);
+    const completedPaths = new Set(completedRecords.map(name => matchRoleImage(name, newLibrary, index).item?.path).filter(Boolean));
+    const completedAliases = desired.filter(name => archived.has(name) || completedPaths.has(matchRoleImage(name, newLibrary, index).item?.path));
+    const resolvedAliases = new Set(completedAliases);
     const suspicious = desired.filter(name => !currentSet.has(name) &&
-        (completedMatcher.has(name) || (archived.has(name) && !exactArchive.has(name))));
+        !resolvedAliases.has(name) && (completedMatcher.has(name) || (archived.has(name) && !exactArchive.has(name))));
     const groups = new Map();
     const duplicateNames = [];
     const workKeys = workKeysOf(workNames);
@@ -56,7 +66,6 @@ export function planLibraryUpdate({ roster, batch, archive, oldLibrary, newLibra
         matches.push({ name, work: parsed.work });
         groups.set(parsed.key, matches);
     }
-    const index = createRoleImageIndex(newLibrary);
     const images = desired.map(name => ({ name, ...matchRoleImage(name, newLibrary, index) }));
     return {
         next,
@@ -64,6 +73,7 @@ export function planLibraryUpdate({ roster, batch, archive, oldLibrary, newLibra
         added: desired.filter(name => !currentSet.has(name)),
         removed: current.filter(name => !desiredSet.has(name) && !completedSet.has(name)),
         protectedNames,
+        completedAliases,
         suspicious,
         duplicateNames,
         ambiguousImages: images.filter(image => image.status === 'ambiguous'),
