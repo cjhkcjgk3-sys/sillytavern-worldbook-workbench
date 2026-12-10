@@ -19,6 +19,7 @@ import {
     updateRoleNames,
 } from './roleBatchState.js';
 import { createRoleBatchRunner, parseRoleNames } from './roleBatch.js';
+import { bindRoleImageGestures } from './roleImageGestures.js';
 import { libraryUpdateFingerprint, planLibraryUpdate } from './libraryUpdate.js';
 import { createRoleNameMatcher } from './roleName.js';
 import { createErrorRecord } from '../core/logger.js';
@@ -1280,7 +1281,9 @@ export function initNovelUI(host, options = {}) {
         );
     }
 
-    let previewName = null;
+    let previewEntries = [];
+    let previewPosition = -1;
+    let previewGestures;
 
     // 看图打开时压一条历史记录，让手机返回键先关掉看图，而不是把扩展面板一起退回正文。
     let previewHistoryGuard = false;
@@ -1313,17 +1316,15 @@ export function initNovelUI(host, options = {}) {
         closeRoleImagePreview({ fromPopstate: true });
     }
 
-    /**
-     * 看图打开时把 Esc 拦在 window 捕获阶段：既不冒泡给酒馆，
-     * 也不让同一个按键同时做两件事。
-     */
+    /** 看图时在捕获阶段处理按键，避免酒馆同时响应。 */
     function onPreviewKeydown(event) {
-        if (event.key !== 'Escape') return;
+        if (!['Escape', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
         const preview = document.getElementById('rcb-role-image-preview');
         if (!preview || preview.hidden) return;
         event.preventDefault();
         event.stopPropagation();
-        closeRoleImagePreview();
+        if (event.key === 'Escape') closeRoleImagePreview();
+        else moveRoleImagePreview(event.key === 'ArrowRight' ? 1 : -1);
     }
 
     /**
@@ -1356,7 +1357,9 @@ export function initNovelUI(host, options = {}) {
         if (typeof preview.close === 'function' && preview.open) preview.close();
         preview.removeAttribute('open');
         preview.hidden = true;
-        previewName = null;
+        previewEntries = [];
+        previewPosition = -1;
+        previewGestures?.reset();
         // Drop the decoded original so only thumbnails stay in memory.
         preview.querySelector('img')?.removeAttribute('src');
         // 返回键自己已经把历史记录退掉了，这里不能再退，否则会多跳一页。
@@ -1366,26 +1369,51 @@ export function initNovelUI(host, options = {}) {
     function syncRoleImagePreviewToggle() {
         const preview = document.getElementById('rcb-role-image-preview');
         const toggle = preview?.querySelector('.rcb-role-image-preview-toggle');
-        if (!toggle || previewName == null) return;
-        const disabled = isRoleImageDisabled(previewName, settings.roleImageLibrary);
+        const entry = previewEntries[previewPosition];
+        if (!toggle || !entry) return;
+        const disabled = isRoleImageDisabled(entry.name, settings.roleImageLibrary);
         toggle.textContent = disabled ? '恢复使用这张图' : '这个角色不用图';
         toggle.disabled = settings.isRunning || fileOperation;
         preview.classList.toggle('is-disabled', disabled);
     }
 
-    /** Full-screen viewer: the original image is only fetched here, on demand. */
-    function showRoleImagePreview(index) {
-        const name = (currentChatBatch()?.names || parseRoleNames(settings.roleNames))[index];
-        const image = name ? matchRoleImage(name, settings.roleImageLibrary).item : null;
-        const preview = document.getElementById('rcb-role-image-preview');
-        const imageElement = preview?.querySelector('img');
-        if (!image || !preview || !imageElement) return;
-        previewName = name;
+    function renderRoleImagePreview(preview, position) {
+        const { name, image } = previewEntries[position];
+        const imageElement = preview.querySelector('img');
+        previewPosition = position;
+        previewGestures?.reset();
         imageElement.src = image.path;
         imageElement.alt = name;
-        const caption = preview.querySelector('.rcb-role-image-preview-caption');
-        if (caption) caption.textContent = image.name === name ? name : `${name} → ${image.name}`;
+        preview.querySelector('.rcb-role-image-preview-caption').textContent = image.name === name ? name : `${name} → ${image.name}`;
+        preview.querySelector('[data-preview-step="-1"]').disabled = position === 0;
+        preview.querySelector('[data-preview-step="1"]').disabled = position === previewEntries.length - 1;
         syncRoleImagePreviewToggle();
+    }
+
+    function moveRoleImagePreview(step) {
+        const position = previewPosition + step;
+        if (!previewEntries[position]) return;
+        renderRoleImagePreview(document.getElementById('rcb-role-image-preview'), position);
+    }
+
+    /** Snapshot the displayed order across pages. Only the current original is loaded. */
+    function showRoleImagePreview(index) {
+        const preview = document.getElementById('rcb-role-image-preview');
+        if (!preview) return;
+        const batch = currentChatBatch();
+        const names = batch?.names || parseRoleNames(settings.roleNames);
+        const library = settings.roleImageLibrary;
+        const archive = getArchiveMatcher(settings.roleArchive, library?.workNames);
+        const { displayIndices } = computeRoleDisplayOrder(batch, names, archive, buildParkedNameSet(batch));
+        const entries = displayIndices.flatMap((rowIndex) => {
+            const name = names[rowIndex];
+            const image = matchRoleImage(name, library).item;
+            return image ? [{ rowIndex, name, image }] : [];
+        });
+        const position = entries.findIndex((entry) => entry.rowIndex === index);
+        if (position < 0) return;
+        previewEntries = entries;
+        renderRoleImagePreview(preview, position);
         openRoleImagePreviewLayer(preview);
     }
 
@@ -2471,9 +2499,15 @@ export function initNovelUI(host, options = {}) {
         <dialog id="rcb-role-image-preview" class="rcb-role-image-preview-layer" aria-label="角色原图" hidden>
             <div class="rcb-role-image-preview-dialog">
                 <button type="button" class="rcb-role-image-preview-close" aria-label="关闭">✕</button>
-                <img alt="" decoding="async">
+                <div class="rcb-role-image-preview-viewport">
+                    <img alt="" decoding="async" draggable="false">
+                </div>
                 <div class="rcb-role-image-preview-bar">
-                    <span class="rcb-role-image-preview-caption"></span>
+                    <div class="rcb-role-image-preview-nav">
+                        <button type="button" class="menu_button" data-preview-step="-1" aria-label="上一张">‹</button>
+                        <span class="rcb-role-image-preview-caption" aria-live="polite"></span>
+                        <button type="button" class="menu_button" data-preview-step="1" aria-label="下一张">›</button>
+                    </div>
                     <button type="button" class="menu_button rcb-role-image-preview-toggle"></button>
                 </div>
             </div>
@@ -2483,7 +2517,12 @@ export function initNovelUI(host, options = {}) {
         const $mountRoot = mountTarget ? $(mountTarget) : $('#extensions_settings');
         $mountRoot.append(html);
         // Full-screen viewer lives on <body> so panel transforms/overflow cannot confine it.
-        $('#rcb-role-image-preview').appendTo(document.body);
+        const preview = $('#rcb-role-image-preview').appendTo(document.body)[0];
+        previewGestures = bindRoleImageGestures(
+            preview.querySelector('.rcb-role-image-preview-viewport'),
+            preview.querySelector('img'),
+            moveRoleImagePreview,
+        );
         bindEvents();
         syncUI();
         applyPanelStates();
@@ -2875,22 +2914,22 @@ export function initNovelUI(host, options = {}) {
         });
         $('#rcb-btn-role-checklist-add').on('click', addChecklistSelection);
         $('#rcb-role-image-preview').on('click', '.rcb-role-image-preview-toggle', function () {
-            if (settings.isRunning || fileOperation || previewName == null) return;
-            const disabled = !isRoleImageDisabled(previewName, settings.roleImageLibrary);
-            settings.roleImageLibrary = setRoleImageDisabled(previewName, disabled, settings.roleImageLibrary);
+            const entry = previewEntries[previewPosition];
+            if (settings.isRunning || fileOperation || !entry) return;
+            const disabled = !isRoleImageDisabled(entry.name, settings.roleImageLibrary);
+            settings.roleImageLibrary = setRoleImageDisabled(entry.name, disabled, settings.roleImageLibrary);
             saveSettings();
             updateUI();
+        });
+        $('#rcb-role-image-preview').on('click', '[data-preview-step]', function () {
+            moveRoleImagePreview(Number(this.dataset.previewStep));
         });
         $('#rcb-role-results').on('click', '.rcb-role-thumb[data-index]', function () {
             showRoleImagePreview(Number(this.dataset.index));
         });
         $('#rcb-role-image-preview').on('click', function (event) {
-            // top layer 里的弹层铺满整屏，没有可点的"背景"，所以点图片或容器空白处也关闭。
             const target = event.target;
-            const onBackdrop =
-                target === this ||
-                target.tagName === 'IMG' ||
-                target.classList?.contains('rcb-role-image-preview-dialog');
+            const onBackdrop = target === this || target.classList?.contains('rcb-role-image-preview-dialog');
             if (onBackdrop || target.closest('.rcb-role-image-preview-close')) closeRoleImagePreview();
         });
         // 看图里的一切操作都不要冒泡给酒馆：酒馆会当成"点了面板外面"，顺手把扩展页面收起来。
@@ -3364,6 +3403,7 @@ export function initNovelUI(host, options = {}) {
             rosterCommitTimer = null;
             flushSettings();
             closeRoleImagePreview();
+            previewGestures?.dispose();
             $('#rcb-role-image-preview').remove();
             window.removeEventListener('keydown', onPreviewKeydown, true);
             window.removeEventListener('popstate', onPreviewPopState);
