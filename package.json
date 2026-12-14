@@ -1,9 +1,9 @@
 {
   "private": true,
-  "version": "0.9.3",
+  "version": "0.10.0",
   "type": "module",
   "scripts": {
-    "test": "node --test core.test.js work-turn.test.js core/kernel.test.js core/diagnostics.test.js modules/role-card-batch/module.test.js modules/role-card-batch/library-update.test.js modules/worldbook-switch/module.test.js modules/worldbook-updater/module.test.js modules/stream-buffer/module.test.js modules/message-stats/module.test.js",
+    "test": "node --test core.test.js work-turn.test.js core/kernel.test.js core/diagnostics.test.js core/text-anchor.test.js modules/role-card-batch/module.test.js modules/role-card-batch/library-update.test.js modules/worldbook-switch/module.test.js modules/worldbook-updater/module.test.js modules/stream-buffer/module.test.js modules/message-stats/module.test.js modules/prose-review/module.test.js modules/local-rewrite/module.test.js modules/longform-reader/module.test.js",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "verify": "npm run check:boundaries && npm test"
   }

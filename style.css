@@ -117,7 +117,11 @@
 #worldbook-workbench *::after {
     box-sizing: border-box;
 }
-#worldbook-workbench [hidden] {
+#worldbook-workbench [hidden],
+.wbw-pr-composer-backdrop [hidden],
+.wbw-lr-modal-backdrop [hidden],
+.wbw-floor-host [hidden],
+.wbw-selection-toolbar [hidden] {
     display: none !important;
 }
 
@@ -370,19 +374,30 @@
     gap: 0.25rem;
     min-width: 0;
 }
-#worldbook-workbench .wbw-actions {
+#worldbook-workbench .wbw-actions,
+.wbw-pr-composer .wbw-actions,
+.wbw-lr-modal .wbw-actions,
+.wbw-floor-drawer .wbw-actions {
     display: flex;
     flex-wrap: wrap;
     gap: 0.45rem;
     margin-top: 0.4rem;
 }
-#worldbook-workbench .wbw-actions > .menu_button,
-#worldbook-workbench .wbw-module-row-actions > .menu_button {
+#worldbook-workbench .menu_button,
+.wbw-pr-composer .menu_button,
+.wbw-lr-modal .menu_button,
+.wbw-floor-drawer .menu_button {
     width: auto;
     max-width: 100%;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
     padding-inline: 0.65em;
-    min-height: 36px;
+    min-height: 34px;
+    margin: 0;
+}
+#worldbook-workbench .wbw-actions > .menu_button,
+#worldbook-workbench .wbw-module-row-actions > .menu_button {
+    white-space: nowrap;
 }
 
 #worldbook-workbench :focus-visible,
@@ -405,4 +420,115 @@
         font-size: 0.86em;
         padding: 0.25rem 0.4rem;
     }
+}
+
+/* ============================================================================
+   共用选区浮动工具栏与楼层轻量状态栏（仅在对应模块开启时按需挂载）
+   ============================================================================ */
+
+.wbw-selection-toolbar {
+    position: fixed;
+    z-index: 9996;
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    border-radius: 8px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(180, 180, 180, 0.36));
+    background: var(--SmartThemeBlurTintColor, rgba(24, 24, 30, 0.96));
+    color: var(--SmartThemeBodyColor, #ececec);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-user-select: none;
+}
+.wbw-selection-toolbar[hidden] {
+    display: none !important;
+}
+.wbw-sel-btn {
+    min-height: 30px;
+    padding: 2px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(160, 160, 160, 0.28));
+    background: rgba(140, 140, 140, 0.14);
+    color: inherit;
+    font: inherit;
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.wbw-sel-btn:hover,
+.wbw-sel-btn:focus-visible {
+    border-color: var(--SmartThemeQuoteColor, #96b5b1);
+    background: rgba(150, 181, 177, 0.24);
+}
+.wbw-sel-btn[data-tone="ok"] {
+    border-color: rgba(94, 194, 105, 0.65);
+    color: #79d884;
+}
+.wbw-sel-btn[data-tone="warn"] {
+    border-color: rgba(226, 170, 79, 0.65);
+    color: #f0bc68;
+}
+.wbw-sel-close {
+    padding-inline: 7px;
+    opacity: 0.78;
+}
+
+#chat .wbw-floor-host {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 3px 0 5px;
+    min-width: 0;
+}
+#chat .wbw-floor-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+}
+#chat .wbw-floor-chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(160, 160, 160, 0.3));
+    background: rgba(130, 130, 130, 0.12);
+    color: var(--SmartThemeBodyColor, #ddd);
+    font: inherit;
+    font-size: 0.76rem;
+    line-height: 1.3;
+    cursor: pointer;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+#chat .wbw-floor-chip[data-tone="ok"] {
+    border-color: rgba(94, 194, 105, 0.55);
+    background: rgba(94, 194, 105, 0.12);
+}
+#chat .wbw-floor-chip[data-tone="warn"] {
+    border-color: rgba(226, 170, 79, 0.6);
+    background: rgba(226, 170, 79, 0.14);
+}
+#chat .wbw-floor-chip[data-tone="info"] {
+    border-color: var(--SmartThemeQuoteColor, #96b5b1);
+    background: rgba(150, 181, 177, 0.15);
+}
+#chat .wbw-floor-chip[data-open="true"] {
+    outline: 1.5px solid var(--SmartThemeQuoteColor, #96b5b1);
+}
+#chat .wbw-floor-drawer {
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(160, 160, 160, 0.32));
+    background: var(--SmartThemeBlurTintColor, rgba(24, 24, 30, 0.88));
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+#chat .wbw-floor-drawer[hidden] {
+    display: none !important;
 }

@@ -1,0 +1,82 @@
+#chat.wbw-reading-active .mes_text {
+    font-family: var(--wbw-rd-font, inherit);
+    font-size: calc(1em * var(--wbw-rd-scale, 1));
+    line-height: var(--wbw-rd-lh, 1.8);
+    letter-spacing: 0.015em;
+}
+
+.wbw-reader-folded-placeholder {
+    margin: 6px 0;
+    padding: 4px 8px;
+    border: 1px dashed var(--SmartThemeBorderColor, rgba(160, 160, 160, 0.35));
+    border-radius: 6px;
+    background: rgba(128, 128, 128, 0.08);
+    font-size: 0.85em;
+}
+
+.wbw-reader-folded-placeholder > summary {
+    cursor: pointer;
+    opacity: 0.84;
+    user-select: none;
+}
+
+.wbw-rd-folded-raw {
+    margin: 6px 0 2px;
+    padding: 6px;
+    max-height: 12em;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: rgba(0, 0, 0, 0.18);
+    border-radius: 4px;
+    font-size: 0.92em;
+}
+
+.wbw-rd-floor-drawer {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 0.88em;
+}
+
+.wbw-rd-inline-btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+
+.wbw-rd-inline-btns .menu_button,
+.wbw-rd-toc-btn {
+    width: auto;
+    min-height: 28px;
+    padding: 2px 8px;
+    font-size: 0.86em;
+}
+
+.wbw-rd-mini-select {
+    width: auto !important;
+    max-width: 220px;
+    min-height: 28px !important;
+    padding: 2px 6px !important;
+    font-size: 0.85em;
+}
+
+.wbw-rd-toc-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+}
+
+.wbw-rd-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.45rem;
+}
+
+@media (max-width: 480px) {
+    .wbw-rd-grid-3 {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

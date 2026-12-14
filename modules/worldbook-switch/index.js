@@ -1,7 +1,8 @@
 import { supportedVersion, isCompatibleVersion } from './core.js';
 import { Manager } from './controller.js';
 import { createAdapter } from './host-adapter.js';
-import { mountUI } from './ui.js';
+import { isReply } from './timeline.js';
+import { mountUI, renderFloorInspectionView } from './ui.js';
 
 function detectStandaloneSwitchManager() {
     if (typeof document === 'undefined') return false;
@@ -62,19 +63,55 @@ export async function mount(modCtx) {
 
     let ui = null;
     let panelEl = null;
+    const floorBar = modCtx.hostApis?.floorBar ?? null;
 
     const manager = new Manager(
         () => modCtx.getHostContext(),
         adapter,
-        () => { if (modCtx.isCurrent()) ui?.render(); },
+        () => {
+            if (!modCtx.isCurrent()) return;
+            ui?.render();
+            floorBar?.scheduleRender?.(20);
+        },
         {
             onEvent: modCtx.onEvent,
             isCurrent: modCtx.isCurrent,
             track: modCtx.track,
+            storage: modCtx.hostApis?.storage ?? globalThis.localStorage,
         },
     );
     manager.hostVersion = hostVersion;
     manager.start();
+
+    floorBar?.registerProvider?.(
+        modCtx.id,
+        ({ mesId, message }) => {
+            if (manager.settings.showFloorDetail === false || !isReply(message)) return null;
+            const info = manager.inspectFloor(mesId);
+            if (!info || !info.hasRecord) return null;
+            if (info.legacy) {
+                return {
+                    label: `世界书 注入${info.confirmed.length} (旧记录)`,
+                    tone: 'muted',
+                    title: '点击查看该楼层的世界书注入记录（旧版记录无跳过名单）',
+                    renderDrawer: container => container.append(renderFloorInspectionView(info, { manager })),
+                };
+            }
+            const skipped = info.capSkipped.length + info.aiBelowMin.length;
+            const parts = [`注入${info.confirmed.length}`];
+            if (skipped > 0 || info.capOn) parts.push(`跳过${skipped}`);
+            if (info.unconfirmed.length > 0) parts.push(`待确认${info.unconfirmed.length}`);
+            if (info.preFiltered.length > 0) parts.push(`冷却/冻结${info.preFiltered.length}`);
+            if (info.status !== 'ok') parts.push('部分未知');
+            return {
+                label: `世界书 ${parts.join(' · ')}`,
+                tone: info.status !== 'ok' || info.unconfirmed.length > 0 ? 'warn' : (info.confirmed.length > 0 ? 'ok' : 'muted'),
+                title: '点击展开本楼世界书注入、跳过与冷却/冻结明细',
+                renderDrawer: container => container.append(renderFloorInspectionView(info, { manager })),
+            };
+        },
+        modCtx.signal,
+    );
 
     if (hasDom) {
         modCtx.loadStyle(new URL('./style.css', import.meta.url).href);

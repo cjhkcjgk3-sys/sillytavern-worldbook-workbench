@@ -1,0 +1,44 @@
+{
+  "review": {
+    "raw": "<note>微微摇头</note>\n她微微侧身，微微笑了笑，指尖微微一顿。\n电工提醒他小心高压电流。\n他仿佛被高压电流击中。\n后背的衣料贴着脊骨。\n<table><tr><td>微微</td></tr></table>",
+    "excludeTags": ["note", "table"],
+    "rules": [
+      { "word": "微微", "minHits": 3 },
+      { "word": "高压电流", "mode": "context" }
+    ],
+    "expectedBodyHits": { "微微": 3, "高压电流": 2 }
+  },
+  "replace": {
+    "original": "<note>保留</note>\r\n她笑了。\r\n门开了。\r\n她笑了。\r\n<table>原样</table>",
+    "target": "她笑了。",
+    "occurrenceOneBased": 2,
+    "replacement": "她抬头看了我一眼。",
+    "expected": "<note>保留</note>\r\n她笑了。\r\n门开了。\r\n她抬头看了我一眼。\r\n<table>原样</table>"
+  },
+  "switch": {
+    "enabled": true,
+    "selection": {},
+    "capEnabled": true,
+    "capLimit": 1,
+    "capAiMinHits": 2,
+    "scanDepth": 2,
+    "chat": [
+      { "is_user": false, "mes": "小雨来了，小雨还带着阿青。" },
+      { "is_user": true, "mes": "我找雨姐。" }
+    ],
+    "accepted": [
+      { "world": "甲", "uid": 1, "comment": "雨", "key": ["雨姐"] },
+      { "world": "乙", "uid": 2, "comment": "雨", "key": ["小雨"] },
+      { "world": "丙", "uid": 3, "comment": "青", "key": ["阿青"] }
+    ],
+    "expected": {
+      "kept": ["甲", 1],
+      "capSkipped": ["乙", 2],
+      "aiBelowMin": ["丙", 3]
+    },
+    "preFilterOnly": {
+      "cooldown": "丁/4",
+      "frozen": "戊/5"
+    }
+  }
+}

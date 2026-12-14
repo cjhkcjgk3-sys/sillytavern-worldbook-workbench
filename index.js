@@ -2,13 +2,15 @@ import { chat_completion_sources, createGenerationParameters, getChatCompletionM
 import { ToolManager } from '/scripts/tool-calling.js';
 import { createWorldInfoEntry } from '/scripts/world-info.js'; // SillyTavern 1.19.0 host API
 import { createDiagnostics } from './core/diagnostics.js';
+import { createFloorBarService } from './core/floor-bar.js';
 import { createWorkbenchKernel } from './core/kernel.js';
 import { attachPopupResize } from './core/popup-shell.js';
+import { createSelectionMenuService } from './core/selection-menu.js';
 import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.9.3';
+const PLUGIN_VERSION = '0.10.0';
 const INTERCEPTOR = 'worldbookWorkbench_interceptGeneration';
 const MODULES_TAB_ID = '__modules__';
 
@@ -18,8 +20,11 @@ let menuEntry;
 let openPopup;
 let kernel;
 let diagnostics;
+let selectionMenu;
+let floorBar;
 let activeTab = null;
 let savedPopupSize = null;
+const tabScrollPositions = new Map();
 
 const ctx = () => SillyTavern.getContext();
 
@@ -78,6 +83,19 @@ function createKernelInstance() {
         createEntry: createWorldInfoEntry,
         getNames: () => ctx().getWorldInfoNames(),
     });
+    selectionMenu = createSelectionMenuService({ getContext: ctx });
+    floorBar = createFloorBarService({
+        getContext: ctx,
+        openModuleTab: (moduleId) => {
+            const states = kernel?.getModuleStates() || [];
+            if (states.some(s => s.id === moduleId && s.status === 'active')) {
+                activeTab = moduleId;
+                if (!openPopup) void showWorkbench();
+                else switchTab(moduleId);
+            }
+        },
+    });
+
     const hostApis = {
         createWorldInfoEntry,
         getOpenAIApi: () => structuredClone({ ...oai_settings, stream_openai: false, n: 1 }),
@@ -88,6 +106,8 @@ function createKernelInstance() {
         invokeFunctionTool: (name, args) => ToolManager.invokeFunctionTool(name, args),
         fetchChatCompletions,
         storage: globalThis.localStorage,
+        selectionMenu,
+        floorBar,
     };
 
     diagnostics = createDiagnostics({ storage: globalThis.localStorage });
@@ -193,6 +213,33 @@ function createKernelInstance() {
         load: () => import('./modules/message-stats/index.js'),
     });
 
+    instance.registerModule({
+        id: 'prose_review',
+        title: '正文审校与收藏',
+        tabLabel: '正文审校',
+        description: '拖选或长按标记个人阅读偏好、高频词提醒、疑似错字病句与佳句收藏；日常扫描完全本地运行，只计正文、不自动改字。',
+        defaultEnabled: false,
+        load: () => import('./modules/prose-review/index.js'),
+    });
+
+    instance.registerModule({
+        id: 'local_rewrite',
+        title: '局部改写与重抽',
+        tabLabel: '局部改写',
+        description: '从选区或审校列表发起局部重写、润色、扩写、重写到正文末尾及带要求重生成，支持编号校验、原文备份与刷新后撤销。',
+        defaultEnabled: false,
+        load: () => import('./modules/local-rewrite/index.js'),
+    });
+
+    instance.registerModule({
+        id: 'longform_reader',
+        title: '长文阅读与书签',
+        tabLabel: '长文阅读',
+        description: '跨预设独立非正文折叠（纯显示层不改原文）、楼内目录、跨备选书签与阅读进度记忆，以及可取消的跨楼多维用词统计。',
+        defaultEnabled: false,
+        load: () => import('./modules/longform-reader/index.js'),
+    });
+
     return instance;
 }
 
@@ -211,9 +258,16 @@ function resolveActiveTab(states) {
 }
 
 function switchTab(nextTab) {
+    const bodyNode = root?.querySelector('[data-workbench-body]');
+    if (bodyNode && activeTab) {
+        tabScrollPositions.set(activeTab, bodyNode.scrollTop);
+    }
     activeTab = nextTab;
     diagnostics?.recordTabView(nextTab);
     renderKernelUI();
+    if (bodyNode) {
+        bodyNode.scrollTop = tabScrollPositions.get(nextTab) ?? 0;
+    }
     if (openPopup && nextTab !== MODULES_TAB_ID) {
         const matched = kernel?.getActiveInstances().find(item => item.id === nextTab);
         try { matched?.instance?.onPopupOpen?.(); } catch (err) { console.error('[工作台]', err); }
@@ -578,8 +632,13 @@ export async function disable() {
     kernel = undefined;
     diagnostics = undefined;
     activeTab = null;
+    tabScrollPositions.clear();
     if (globalThis[INTERCEPTOR]) delete globalThis[INTERCEPTOR];
     if (activeKernel) await activeKernel.stop();
+    selectionMenu?.destroy();
+    selectionMenu = undefined;
+    floorBar?.destroy();
+    floorBar = undefined;
     if (openPopup) void openPopup.completeCancelled();
     menuEntry?.remove();
     menuEntry = undefined;

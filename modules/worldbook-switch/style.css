@@ -341,6 +341,42 @@
     padding-top: 0.1rem;
 }
 
+.wsm-inspect-view,
+.wsm-inspect-body,
+.wsm-inspect-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    min-width: 0;
+}
+.wsm-inspect-card > summary {
+    font-weight: 700;
+}
+.wsm-inspect-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.18rem;
+    padding: 0.36rem 0.48rem;
+    border-radius: 6px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(160, 160, 160, 0.28));
+    background: rgba(128, 128, 128, 0.08);
+    overflow-wrap: anywhere;
+}
+.wsm-inspect-entry-title {
+    font-size: 0.9em;
+    line-height: 1.35;
+}
+.wsm-inspect-loc {
+    opacity: 0.82;
+    font-size: 0.92em;
+}
+.wsm-inspect-note {
+    padding: 0.3rem 0.45rem;
+    border-left: 3px solid #e2aa4f;
+    background: rgba(226, 170, 79, 0.12);
+    border-radius: 0 4px 4px 0;
+}
+
 @media (max-width: 480px) {
     #worldbook-workbench .wsm-actions {
         grid-template-columns: repeat(2, minmax(0, 1fr));
