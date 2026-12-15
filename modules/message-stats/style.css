@@ -2,14 +2,54 @@
     display: none !important;
 }
 #chat .wbw-ms-count {
-    display: block;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 28px;
+    min-width: 38px;
+    padding: 3px 6px;
+    border-radius: 6px;
     max-width: 100%;
     white-space: pre-line;
     overflow-wrap: anywhere;
     text-align: center;
-    font-size: 0.75em;
-    line-height: 1.2;
+    font-size: 0.78em;
+    line-height: 1.25;
     font-variant-numeric: tabular-nums;
-    opacity: 0.8;
+    opacity: 0.86;
     cursor: pointer;
+    touch-action: manipulation;
+    box-sizing: border-box;
+}
+#worldbook-workbench .wbw-ms-modes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.4rem;
+}
+@container wbw (min-width: 520px) {
+    #worldbook-workbench .wbw-ms-modes {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+#worldbook-workbench .wbw-ms-mode-btn {
+    min-height: 42px;
+    padding: 0.35rem 0.55rem;
+    border: 1px solid var(--wbw-border);
+    border-radius: var(--wbw-radius-sm);
+    background: var(--wbw-surface-strong);
+    color: var(--wbw-text);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+#worldbook-workbench .wbw-ms-mode-btn[data-active="true"] {
+    border-color: var(--wbw-accent);
+    background: var(--wbw-accent-bg);
+    color: var(--wbw-accent);
+}
+#worldbook-workbench .wbw-ms-action {
+    min-height: 42px;
+    padding-inline: 0.85rem;
 }

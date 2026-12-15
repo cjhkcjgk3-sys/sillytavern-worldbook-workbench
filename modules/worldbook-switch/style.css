@@ -341,18 +341,18 @@
     padding-top: 0.1rem;
 }
 
-.wsm-inspect-view,
-.wsm-inspect-body,
-.wsm-inspect-group {
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-view,
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-body,
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-group {
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
     min-width: 0;
 }
-.wsm-inspect-card > summary {
+#worldbook-workbench .wsm-inspect-card > summary {
     font-weight: 700;
 }
-.wsm-inspect-row {
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-row {
     display: flex;
     flex-direction: column;
     gap: 0.18rem;
@@ -362,15 +362,15 @@
     background: rgba(128, 128, 128, 0.08);
     overflow-wrap: anywhere;
 }
-.wsm-inspect-entry-title {
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-entry-title {
     font-size: 0.9em;
     line-height: 1.35;
 }
-.wsm-inspect-loc {
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-loc {
     opacity: 0.82;
     font-size: 0.92em;
 }
-.wsm-inspect-note {
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-note {
     padding: 0.3rem 0.45rem;
     border-left: 3px solid #e2aa4f;
     background: rgba(226, 170, 79, 0.12);
@@ -456,4 +456,333 @@
     font-size: 0.9em;
     white-space: normal;
     word-break: normal;
+}
+
+
+/* ============================================================================
+   0.9.5「灯签」：注入 / 跳过 / 冷却 / 模式 一眼可辨（仅作用于工作台与楼层附件）
+   ============================================================================ */
+#worldbook-workbench .wsm-columns,
+#worldbook-workbench .wsm-col {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    min-width: 0;
+}
+@container wbw (min-width: 980px) {
+    #worldbook-workbench .wsm-columns {
+        display: grid;
+        grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+        align-items: start;
+        gap: 0.7rem;
+    }
+}
+
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-lt {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 1.05em;
+    height: 1.05em;
+    border-radius: 50%;
+    font-size: 0.9em;
+    line-height: 1;
+    box-sizing: border-box;
+    vertical-align: -0.12em;
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-lt[data-kind="inject"] { background: var(--wbw-lt-inject); }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-lt[data-kind="const"] { background: var(--wbw-lt-const); }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-lt[data-kind="quota"] { border: 2px solid var(--wbw-lt-quota); background: conic-gradient(var(--wbw-lt-quota) 0 50%, transparent 0); }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-lt[data-kind="thresh"] { border: 2px solid var(--wbw-lt-thresh); }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-lt[data-kind="pending"] { border: 2px dashed var(--wbw-lt-pending); }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-lt[data-kind="cool"] { border: 2px solid var(--wbw-lt-cool); color: var(--wbw-lt-cool); font-size: 0.62em; width: 1.7em; height: 1.7em; }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-lt[data-kind="idle"] { border: 2px dotted var(--wbw-muted); }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-lt[data-kind="off"] { border: 2px solid var(--wbw-danger); background: linear-gradient(45deg, transparent 44%, var(--wbw-danger) 44% 56%, transparent 56%); }
+
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-group-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    margin-top: 0.3rem;
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-row {
+    position: relative;
+    padding: 0.45rem 0.55rem 0.45rem 0.75rem;
+    border-radius: var(--wbw-radius-sm);
+    background: var(--wbw-surface-strong);
+    border-color: var(--wbw-border);
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-row[data-kind]::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.45rem;
+    bottom: 0.45rem;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--wbw-muted);
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-row[data-kind="inject"]::before { background: var(--wbw-lt-inject); }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-row[data-kind="const"]::before { background: var(--wbw-lt-const); }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-row[data-kind="quota"]::before { background: var(--wbw-lt-quota); }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-row[data-kind="thresh"]::before { background: var(--wbw-lt-thresh); }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-row[data-kind="pending"]::before { background: var(--wbw-lt-pending); }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-row[data-kind="cool"]::before { background: var(--wbw-lt-cool); }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wsm-inspect-row[data-kind="off"]::before { background: var(--wbw-danger); }
+
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-entry-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.2rem 0.45rem;
+    min-width: 0;
+    font-size: 1em;
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-entry-name {
+    font-size: 1.06em;
+    font-weight: 700;
+    line-height: 1.35;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: normal;
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-book {
+    --wbw-book-c: hsl(var(--wbw-book-h, 30) 58% 52%);
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    padding: 0 0.45em 0 0.4em;
+    border-left: 3px solid var(--wbw-book-c);
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--wbw-book-c) 16%, transparent);
+    color: color-mix(in srgb, var(--wbw-book-c) 62%, var(--wbw-text));
+    font-size: 0.8em;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-uid {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 0.76em;
+    color: var(--wbw-muted);
+    white-space: nowrap;
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-dup {
+    font-size: 0.74em;
+    padding: 0 0.4em;
+    border: 1px solid var(--wbw-lt-quota);
+    border-radius: 4px;
+    color: var(--wbw-lt-quota);
+    white-space: nowrap;
+    line-height: 1.5;
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-mode {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2em;
+    padding: 0 0.55em;
+    border-radius: 999px;
+    font-size: 0.78em;
+    line-height: 1.6;
+    white-space: nowrap;
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-mode[data-mode="lore"] {
+    border: 1px dashed var(--wbw-md-lore);
+    color: color-mix(in srgb, var(--wbw-md-lore) 70%, var(--wbw-text));
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-mode[data-mode="lore"]::before { content: "◇"; }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-mode[data-mode="guide"] {
+    border: 1px solid var(--wbw-md-guide);
+    background: var(--wbw-md-guide);
+    color: #fff;
+    font-weight: 650;
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-mode[data-mode="guide"]::before { content: "◆"; }
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-why {
+    margin: 0.1rem 0 0;
+    font-size: 0.88em;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-k {
+    color: var(--wbw-muted);
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) mark.wbw-hit {
+    padding: 0 0.15em;
+    border-radius: 2px;
+    border-bottom: 2px solid var(--wbw-accent);
+    background: color-mix(in srgb, var(--wbw-accent) 26%, transparent);
+    color: inherit;
+}
+:is(#worldbook-workbench, #chat .wbw-floor-host) .wbw-meta {
+    font-variant-numeric: tabular-nums;
+}
+#worldbook-workbench .wbw-plan-item,
+#worldbook-workbench .wbw-action-hint {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.45rem;
+    margin-top: 0.2rem;
+}
+#worldbook-workbench .wbw-pick-results {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    max-height: 26rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    min-width: 0;
+}
+#worldbook-workbench .wbw-pick-results:empty { display: none; }
+#worldbook-workbench .wbw-pick-row .menu_button[data-active="true"] {
+    border-color: var(--wbw-accent);
+    background: var(--wbw-accent-bg);
+}
+#worldbook-workbench .wsm-check .wbw-dup { margin-inline-start: 0.2rem; }
+
+/* 楼层徽标：分段整体换行（“冷却/冻结1”不拆字），前置灯签小圆点 */
+#chat .wbw-floor-chip:has(.wbw-floor-seg) {
+    flex-wrap: wrap;
+    column-gap: 0.45em;
+    row-gap: 0;
+    text-align: start;
+}
+#chat .wbw-floor-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25em;
+    white-space: nowrap;
+}
+#chat .wbw-floor-seg[data-kind]::before {
+    content: "";
+    width: 0.62em;
+    height: 0.62em;
+    border-radius: 50%;
+    box-sizing: border-box;
+    flex: none;
+}
+#chat .wbw-floor-seg[data-kind="inject"]::before { background: var(--wbw-lt-inject); }
+#chat .wbw-floor-seg[data-kind="quota"]::before { border: 1.5px solid var(--wbw-lt-quota); background: conic-gradient(var(--wbw-lt-quota) 0 50%, transparent 0); }
+#chat .wbw-floor-seg[data-kind="pending"]::before { border: 1.5px dashed var(--wbw-lt-pending); }
+#chat .wbw-floor-seg[data-kind="cool"]::before { border: 1.5px solid var(--wbw-lt-cool); }
+#chat .wbw-floor-seg[data-kind="unknown"]::before { border: 1.5px dotted var(--wbw-muted); }
+#chat .wbw-floor-drawer {
+    color: var(--wbw-text);
+}
+
+/* ============================================================================
+   0.9.6 手机优先：常用功能直达栏、低频说明收起、软键盘搜索结果同屏、大触控热区
+   ============================================================================ */
+#worldbook-workbench .wbw-quick-nav {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.32rem;
+    min-width: 0;
+}
+#worldbook-workbench .wbw-quick-nav .wbw-quick-btn {
+    width: 100%;
+    min-height: 40px;
+    padding: 0.25rem 0.35rem;
+    font-size: 0.9em;
+    font-weight: 650;
+    white-space: nowrap;
+    justify-content: center;
+}
+@container wbw (max-width: 20rem) {
+    #worldbook-workbench .wbw-quick-nav {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    #worldbook-workbench .wsm-rules,
+    #worldbook-workbench .wsm-cap-fields {
+        grid-template-columns: 1fr;
+    }
+}
+#worldbook-workbench details.wsm-storage-notice {
+    display: block;
+    padding: 0.2rem 0.55rem;
+}
+#worldbook-workbench details.wsm-storage-notice:not([open]) > .wsm-storage-notice-body {
+    display: none;
+}
+#worldbook-workbench .wsm-storage-notice > summary {
+    padding: 0.35rem 0.1rem;
+    font-size: 0.88em;
+    font-weight: 600;
+}
+#worldbook-workbench .wsm-storage-notice-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    align-items: flex-start;
+    padding: 0.2rem 0 0.35rem;
+}
+#worldbook-workbench .wsm-core-card > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+#worldbook-workbench .wsm-core-card > summary > span:first-child::before {
+    content: "▸ ";
+    color: var(--wbw-muted);
+}
+#worldbook-workbench .wsm-core-card[open] > summary > span:first-child::before {
+    content: "▾ ";
+}
+#worldbook-workbench .wbw-pick-collapsed .wbw-pick-reopen {
+    margin-inline-start: auto;
+    min-height: 34px;
+    padding-inline: 0.55rem;
+}
+#worldbook-workbench .wbw-card-hint {
+    font-size: 0.82em;
+    font-weight: 500;
+    color: var(--wbw-muted);
+}
+#worldbook-workbench .wsm-core-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+#worldbook-workbench .wbw-pick-search-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-width: 0;
+}
+#worldbook-workbench .wbw-pick-search-bar .wbw-pick-search {
+    flex: 1 1 auto;
+}
+#worldbook-workbench .wbw-pick-search-bar .wbw-pick-clear {
+    flex: 0 0 auto;
+    min-height: 40px;
+    padding-inline: 0.65rem;
+    white-space: nowrap;
+}
+#worldbook-workbench .wbw-inline-note > summary {
+    font-size: 0.84em;
+    font-weight: 500;
+    color: var(--wbw-muted);
+    padding: 0.25rem 0.1rem;
+}
+/* 软键盘缩短视口时：让人物搜索结果区直接随外层滚动，确保输入框与首条结果及选定按钮同屏可见 */
+.popup.wbw-dialog[data-wbw-short="true"] #worldbook-workbench .wbw-pick-results {
+    max-height: none;
+    overflow-y: visible;
+}
+.popup.wbw-dialog[data-wbw-short="true"] #worldbook-workbench .wbw-pick-row {
+    padding: 0.32rem 0.45rem 0.32rem 0.65rem;
+    gap: 0.12rem;
+}
+.popup.wbw-dialog[data-wbw-short="true"] #worldbook-workbench .wbw-pick-row .menu_button {
+    min-height: 36px;
+}
+/* 提升聊天楼层徽标手机单手触控热区，保持 320 宽分段整体换行 */
+#chat .wbw-floor-chip {
+    min-height: 32px;
+    padding: 3px 10px;
+    font-size: 0.8rem;
+    touch-action: manipulation;
 }

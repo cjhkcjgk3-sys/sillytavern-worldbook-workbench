@@ -65,15 +65,36 @@ export function mount(modCtx) {
     const panel = element('div', undefined, 'wbw-module-panel');
     panel.dataset.modulePanel = modCtx.id;
     panel.innerHTML = '<div class="wbw-card"><strong>消息统计增强</strong>' +
-        '<label>显示方式<select class="text_pole" data-ms-mode><option value="body">仅正文</option><option value="total">合计</option><option value="split">正文与思维链</option><option value="all">完整统计</option></select></label>' +
-        '<small class="wbw-muted-text">直接增强楼层 Token 区域。合计为独立计数之和；不是 API 账单。使用酒馆当前分词器，远程分词器可能产生额外请求。</small>' +
-        '<div class="wbw-actions"><button class="menu_button" type="button" data-ms-all>重算当前聊天</button><button class="menu_button" type="button" data-ms-cancel hidden>取消重算</button></div>' +
-        '<div class="wbw-status" role="status" data-ms-status></div></div>';
+        '<div class="wbw-ms-modes" role="group" aria-label="统计显示方式">' +
+        '<button type="button" class="wbw-ms-mode-btn" data-ms-pick="body">仅正文</button>' +
+        '<button type="button" class="wbw-ms-mode-btn" data-ms-pick="total">合计</button>' +
+        '<button type="button" class="wbw-ms-mode-btn" data-ms-pick="split">正文与思维链</button>' +
+        '<button type="button" class="wbw-ms-mode-btn" data-ms-pick="all">完整统计</button>' +
+        '</div>' +
+        '<select class="text_pole" data-ms-mode aria-label="显示方式" hidden><option value="body">仅正文</option><option value="total">合计</option><option value="split">正文与思维链</option><option value="all">完整统计</option></select>' +
+        '<div class="wbw-actions"><button class="menu_button wbw-ms-action" type="button" data-ms-all>重算当前聊天</button><button class="menu_button wbw-ms-action" type="button" data-ms-cancel hidden>取消重算</button></div>' +
+        '<div class="wbw-status" role="status" data-ms-status></div>' +
+        '<small class="wbw-muted-text">直接增强楼层 Token 区域（点击楼层数字可单楼重算）。合计为独立计数之和；不是 API 账单。使用酒馆当前分词器，远程分词器可能产生额外请求。</small></div>';
     const modeSelect = panel.querySelector('[data-ms-mode]');
+    const modeButtons = [...panel.querySelectorAll('[data-ms-pick]')];
+    const syncModeButtons = () => {
+        for (const btn of modeButtons) {
+            const on = btn.dataset.msPick === settings.mode;
+            btn.dataset.active = String(on);
+            btn.setAttribute('aria-pressed', String(on));
+        }
+    };
     const batchButton = panel.querySelector('[data-ms-all]');
     const cancelButton = panel.querySelector('[data-ms-cancel]');
     const status = panel.querySelector('[data-ms-status]');
     modeSelect.value = settings.mode;
+    syncModeButtons();
+    for (const btn of modeButtons) {
+        btn.addEventListener('click', () => {
+            modeSelect.value = btn.dataset.msPick;
+            modeSelect.dispatchEvent(new Event('change'));
+        });
+    }
     modCtx.mountPanel(panel);
     modCtx.loadStyle(new URL('./style.css', import.meta.url).href);
 
@@ -380,6 +401,7 @@ export function mount(modCtx) {
     modeSelect.addEventListener('change', () => {
         if (!MODES.includes(modeSelect.value)) return;
         settings.mode = modeSelect.value;
+        syncModeButtons();
         modCtx.saveSettings();
         schedule();
     });

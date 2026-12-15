@@ -49,6 +49,92 @@ function pill(text, tone = 'neutral') {
     return node;
 }
 
+// ---- 0.9.5 纯展示辅助：灯签、书签、同名、模式标签、命中高亮（不改任何数据或判定） ----
+function hueOf(world) {
+    let h = 0;
+    for (const ch of String(world ?? '')) h = (h * 31 + ch.codePointAt(0)) % 360;
+    return h;
+}
+function bookChip(world) {
+    const node = el('span', `《${world}》`, 'wbw-book');
+    node.style.setProperty('--wbw-book-h', String(hueOf(world)));
+    return node;
+}
+function light(kind) {
+    const node = el('span', kind === 'cool' ? '❄' : '', 'wbw-lt');
+    node.dataset.kind = kind;
+    node.setAttribute('aria-hidden', 'true');
+    return node;
+}
+function modeOf(item) {
+    if (item?.mode === 'guide_appear') return 'guide';
+    if (item?.mode === 'lore_only') return 'lore';
+    const r = String(item?.reason ?? '');
+    if (/登场引导|自然登场/.test(r)) return 'guide';
+    if (/仅补资料|仅本轮补充角色资料|仅补充角色资料/.test(r)) return 'lore';
+    return null;
+}
+function modeTag(mode) {
+    if (!mode) return null;
+    const node = el('span', mode === 'guide' ? '引导登场' : '仅补资料', 'wbw-mode');
+    node.dataset.mode = mode;
+    node.title = mode === 'guide' ? '补充角色资料，并附加一次自然登场引导' : '只补充角色资料，不附加登场要求';
+    return node;
+}
+function entryTitle(e) {
+    return e?.comment?.trim() || (e?.key ?? []).join('、') || `#${e?.uid ?? ''}`;
+}
+const dupCache = new WeakMap();
+function dupWorlds(manager, title) {
+    const entries = manager?.entries;
+    if (!Array.isArray(entries) || !title) return 0;
+    let map = dupCache.get(entries);
+    if (!map) {
+        map = new Map();
+        for (const e of entries) {
+            const t = entryTitle(e);
+            if (!map.has(t)) map.set(t, new Set());
+            map.get(t).add(String(e.world));
+        }
+        dupCache.set(entries, map);
+    }
+    return map.get(title)?.size ?? 0;
+}
+function dupBadge(n) {
+    if (!(n > 1)) return null;
+    const node = el('span', `同名·${n}本`, 'wbw-dup');
+    node.title = `同名条目出现在 ${n} 本世界书中，请核对书名与 UID`;
+    return node;
+}
+function highlight(text, term) {
+    const s = String(text ?? '');
+    const frag = document.createDocumentFragment();
+    const i = term ? s.toLocaleLowerCase().indexOf(term) : -1;
+    if (i < 0) { frag.append(s); return frag; }
+    frag.append(s.slice(0, i), el('mark', s.slice(i, i + term.length), 'wbw-hit'), s.slice(i + term.length));
+    return frag;
+}
+function entryHead(item, kind, manager, localDup = null) {
+    const line = el('div', undefined, 'wsm-inspect-entry-title wbw-entry-top');
+    if (kind) line.append(light(kind));
+    line.append(el('strong', item.title, 'wbw-entry-name'), bookChip(item.world), el('span', `UID ${item.uid}`, 'wbw-uid'));
+    const dup = dupBadge(Math.max(dupWorlds(manager, item.title), localDup?.get(item.title)?.size ?? 0));
+    if (dup) line.append(dup);
+    const tag = modeTag(modeOf(item));
+    if (tag) line.append(tag);
+    return line;
+}
+function reasonLine(item) {
+    const p = el('p', undefined, 'wbw-why');
+    if (item.matchedKeys?.length) {
+        p.append(el('span', '命中 ', 'wbw-k'));
+        item.matchedKeys.forEach((k, i) => { if (i) p.append('、'); p.append(el('mark', k, 'wbw-hit')); });
+        p.append(' · ');
+    }
+    p.append(el('span', '原因 ', 'wbw-k'), String(item.reason ?? ''));
+    return p;
+}
+const GROUP_LIGHT = { confirmed: 'inject', unconfirmed: 'pending', capSkipped: 'quota', aiBelowMin: 'thresh', preFiltered: 'cool' };
 function entryBadges(manager, e, s) {
     const out = [];
     if (e.disable) out.push(['原本已禁用', 'muted']);
@@ -121,6 +207,13 @@ export function renderFloorInspectionView(info, { extraActions = null, manager =
     ];
 
     let renderedAny = false;
+    const localDup = new Map();
+    for (const [, , , list] of groups) {
+        for (const it of list) {
+            if (!localDup.has(it.title)) localDup.set(it.title, new Set());
+            localDup.get(it.title).add(String(it.world));
+        }
+    }
     for (const [groupKey, title, tone, items] of groups) {
         if (!items.length) {
             if (info.legacy && (groupKey === 'capSkipped' || groupKey === 'aiBelowMin' || groupKey === 'preFiltered')) {
@@ -134,26 +227,21 @@ export function renderFloorInspectionView(info, { extraActions = null, manager =
         const secHead = el('div', undefined, 'wsm-inspect-group-title');
         const badge = el('span', title, 'wsm-badge');
         badge.dataset.tone = tone;
-        secHead.append(badge);
+        secHead.append(light(GROUP_LIGHT[groupKey]), badge);
         sec.append(secHead);
 
         for (const item of items) {
             const row = el('div', undefined, 'wsm-inspect-row');
-            const titleLine = el('div', undefined, 'wsm-inspect-entry-title');
-            titleLine.append(
-                el('strong', item.title),
-                el('span', ` · 《${item.world}》 · UID ${item.uid}`, 'wsm-inspect-loc'),
-            );
-            const detailParts = [item.reason];
+            row.dataset.kind = GROUP_LIGHT[groupKey];
+            const titleLine = entryHead(item, GROUP_LIGHT[groupKey], manager, localDup);
+            const detailParts = [];
             if (Number.isFinite(item.rank)) detailParts.push(`排序 #${item.rank}`);
             if (Number.isFinite(item.userHits) || Number.isFinite(item.aiHits)) {
                 detailParts.push(`提及：用户 ${item.userHits ?? 0} 次 / AI ${item.aiHits ?? 0} 次`);
             }
-            if (item.matchedKeys?.length) {
-                detailParts.push(`命中词：${item.matchedKeys.join('、')}`);
-            }
-            const metaLine = el('small', detailParts.filter(Boolean).join(' · '), 'wsm-help');
-            row.append(titleLine, metaLine);
+            const metaLine = el('small', detailParts.join(' · '), 'wsm-help wbw-meta');
+            metaLine.hidden = !detailParts.length;
+            row.append(titleLine, reasonLine(item), metaLine);
 
             if (manager && (groupKey === 'confirmed' || groupKey === 'unconfirmed' || groupKey === 'capSkipped' || groupKey === 'aiBelowMin')) {
                 const evHost = el('div', undefined, 'wsm-data-actions');
@@ -237,11 +325,13 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
         root.append(drawer);
     }
 
-    const storageNotice = el('div', undefined, 'wsm-notice');
-    storageNotice.append(
+    const storageNotice = el('details', undefined, 'wsm-notice wsm-storage-notice');
+    const storageNoticeBody = el('div', undefined, 'wsm-storage-notice-body');
+    storageNoticeBody.append(
         el('p', '从 1.3.0 起，冷却和手动冻结记录保存在聊天楼层里：切换备选回复、开分支、删楼回退或刷新页面后，都会按当前看得到的楼层恢复。导出或分享聊天文件时会带上这些记录（只有世界书名和条目编号）。'),
         button('知道了', () => manager.updateSettings({ storageNoticeSeen: true })),
     );
+    storageNotice.append(el('summary', '提示：冷却与冻结记录随聊天楼层保存（点此查看）'), storageNoticeBody);
 
     const summary = el('div', undefined, 'wsm-scope');
     summary.setAttribute('role', 'status');
@@ -250,7 +340,12 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
     notice.setAttribute('role', 'status');
     const orphans = el('div', undefined, 'wsm-notice wsm-orphans');
 
-    const coreCard = el('div', undefined, 'wsm-card');
+    const coreCard = el('details', undefined, 'wsm-card wsm-core-card');
+    coreCard.open = typeof globalThis.innerWidth === 'number' ? globalThis.innerWidth >= 760 : true;
+    const coreSummaryMeta = el('span', '', 'wbw-card-hint');
+    const coreSummary = el('summary');
+    coreSummary.append(el('span', '冷却规则与绿灯上限'), coreSummaryMeta);
+    const coreBody = el('div', undefined, 'wsm-core-body');
     const enabled = checkbox('启用管理器', manager.settings.enabled, enabled => manager.updateSettings({ enabled }));
     const automatic = checkbox('成功注入后自动冷却', manager.settings.automatic, automatic => manager.updateSettings({ automatic }));
     const mainToggles = el('div', undefined, 'wsm-toggles');
@@ -269,7 +364,8 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
     capFields.append(capLimit.wrap, capAiMinHits.wrap);
     const capRow = el('div', undefined, 'wsm-cap');
     capRow.append(capEnabled.wrap, capFields);
-    coreCard.append(mainToggles, rules, capRow);
+    coreBody.append(mainToggles, rules, capRow);
+    coreCard.append(coreSummary, coreBody);
 
     let mode = 'scope';
     let filterMode = 'all';
@@ -468,8 +564,9 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
     }
 
     // --- Batch D UI Cards: Pre-Send Preview & Intervention + False-Trigger Summary + Character Watch ---
-    const previewCard = el('details', undefined, 'wsm-card');
-    previewCard.append(el('summary', '发送前预演与本轮临时干预（自愿开启 · 不发真实请求）'));
+    const previewCard = el('details', undefined, 'wsm-card wsm-preview-card');
+    previewCard.open = true;
+    previewCard.append(el('summary', '发送前预演与本轮临时干预（不发真实请求）'));
     const previewInner = el('div', undefined, 'wsm-more-body');
     const planBanner = el('div', undefined, 'wsm-help wsm-inspect-note');
     planBanner.hidden = true;
@@ -541,22 +638,27 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
         for (const cf of res.conflicts) {
             previewOutput.append(el('p', `⚠ 冲突提示：${cf}`, 'wsm-help wsm-inspect-note'));
         }
-        const renderPredList = (label, list) => {
+        const renderPredList = (label, list, kind) => {
             if (!list.length) return;
-            const g = el('div', undefined, 'wsm-inspect-row');
-            g.append(
-                el('strong', `${label}（${list.length}）`),
-                el('small', list.map(x => `${x.title}《${x.world}·#${x.uid}》(${x.reason})`).join('；'), 'wsm-help'),
-            );
+            const g = el('div', undefined, 'wsm-inspect-group');
+            const head = el('div', undefined, 'wsm-inspect-group-title');
+            head.append(light(kind), el('strong', `${label}（${list.length}）`));
+            g.append(head);
+            for (const x of list) {
+                const row = el('div', undefined, 'wsm-inspect-row');
+                row.dataset.kind = kind;
+                row.append(entryHead(x, kind, manager), reasonLine(x));
+                g.append(row);
+            }
             previewOutput.append(g);
         };
-        renderPredList('预计注入 · 临时加入', res.forceAddedPredicted);
-        renderPredList('预计注入 · 绿灯保留', res.greenKept);
-        renderPredList('预计注入 · 常驻蓝灯', res.constantPredicted);
-        renderPredList('预计因名额不足跳过', res.capSkipped);
-        renderPredList('预计因 AI 门槛不足跳过', res.aiBelowMin);
-        renderPredList('预计冷却/冻结预过滤', res.preFiltered);
-        renderPredList('本轮临时排除', res.excludedByIntervention);
+        renderPredList('预计注入 · 临时加入', res.forceAddedPredicted, 'inject');
+        renderPredList('预计注入 · 绿灯保留', res.greenKept, 'inject');
+        renderPredList('预计注入 · 常驻蓝灯', res.constantPredicted, 'const');
+        renderPredList('预计因名额不足跳过', res.capSkipped, 'quota');
+        renderPredList('预计因 AI 门槛不足跳过', res.aiBelowMin, 'thresh');
+        renderPredList('预计冷却/冻结预过滤', res.preFiltered, 'cool');
+        renderPredList('本轮临时排除', res.excludedByIntervention, 'off');
         previewOutput.append(el('small', res.caveats.join(' '), 'wsm-help'));
     });
 
@@ -570,15 +672,127 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
 
     const previewBtns = el('div', undefined, 'wsm-data-actions');
     previewBtns.append(addInterveneBtn, runPreviewBtn, cancelPlanBtn);
-    previewInner.append(
+
+    // 0.9.5/0.9.6：真实人物检索（只读 manager.entries），点「选为调整对象」仅设置下方原生条目下拉框。
+    const pickSearchWrap = el('div', undefined, 'wbw-pick-search-bar');
+    const pickSearch = document.createElement('input');
+    pickSearch.type = 'search';
+    pickSearch.className = 'text_pole wbw-pick-search';
+    pickSearch.placeholder = '搜索人物：名称 / 关键词 / 书名 / UID';
+    pickSearch.setAttribute('aria-label', pickSearch.placeholder);
+    let pickCollapsed = false;
+    const clearPickBtn = button('清空', () => {
+        pickSearch.value = '';
+        pickCollapsed = false;
+        renderPickResults();
+        pickSearch.focus();
+    }, 'menu_button wbw-pick-clear');
+    clearPickBtn.hidden = true;
+    pickSearchWrap.append(pickSearch, clearPickBtn);
+    const pickResults = el('div', undefined, 'wbw-pick-results');
+    const actionHint = el('div', undefined, 'wbw-action-hint');
+    function renderActionHint() {
+        const act = actionPickSel.value;
+        const tag = act === 'force_lore' ? modeTag('lore') : act === 'force_guide' ? modeTag('guide') : null;
+        actionHint.replaceChildren();
+        actionHint.hidden = !tag;
+        if (tag) actionHint.append(tag, el('small', act === 'force_lore' ? '只送入角色资料，绝不附加登场写作要求。' : '补资料，并附带一次自然登场引导。', 'wsm-help'));
+    }
+    actionPickSel.addEventListener('change', renderActionHint);
+    function renderPickResults() {
+        const term = pickSearch.value.trim().toLocaleLowerCase();
+        clearPickBtn.hidden = !term;
+        if (!term) { pickResults.replaceChildren(); return; }
+        const hits = [];
+        for (const e of manager.entries) {
+            const t = entryTitle(e);
+            if ([t, e.world, ...(e.key ?? []), String(e.uid)].join(' ').toLocaleLowerCase().includes(term)) hits.push([e, t]);
+        }
+        hits.sort((a, b) => (b[1].toLocaleLowerCase() === term) - (a[1].toLocaleLowerCase() === term) || a[1].length - b[1].length || a[1].localeCompare(b[1], 'zh') || String(a[0].world).localeCompare(String(b[0].world), 'zh'));
+        const pickedHit = pickCollapsed && entryPickSel.value
+            ? hits.find(([e]) => entryKey(e.world, e.uid) === entryPickSel.value)
+            : null;
+        if (pickedHit) {
+            const [pe, pt] = pickedHit;
+            const bar = el('div', undefined, 'wsm-inspect-row wbw-pick-collapsed');
+            bar.dataset.kind = 'inject';
+            const row = el('div', undefined, 'wbw-entry-top');
+            row.append(
+                el('span', '✓ 已选：', 'wbw-k'),
+                el('strong', pt, 'wbw-entry-name'),
+                bookChip(pe.world),
+                el('span', `UID ${pe.uid}`, 'wbw-uid'),
+            );
+            if (hits.length > 1) {
+                const expandBtn = button(`重选（共 ${hits.length} 条）`, () => {
+                    pickCollapsed = false;
+                    renderPickResults();
+                }, 'menu_button wbw-pick-reopen');
+                row.append(expandBtn);
+            }
+            bar.append(row);
+            pickResults.replaceChildren(bar);
+            return;
+        }
+        const nodes = [el('small', `匹配 ${hits.length} 条${hits.length > 30 ? ' · 显示前 30 条，请继续输入缩小范围' : ''}`, 'wsm-help')];
+        for (const [e, t] of hits.slice(0, 30)) {
+            const k = entryKey(e.world, e.uid);
+            const s = manager.entryStatus(e);
+            const kind = s.manual || s.cooldown || s.delay ? 'cool' : (e.constant ? 'const' : 'idle');
+            const row = el('div', undefined, 'wsm-inspect-row wbw-pick-row');
+            row.dataset.kind = kind;
+            const top = el('div', undefined, 'wsm-inspect-entry-title wbw-entry-top');
+            const name = el('strong', undefined, 'wbw-entry-name');
+            name.append(highlight(t, term));
+            top.append(light(kind), name, bookChip(e.world), el('span', `UID ${e.uid}`, 'wbw-uid'));
+            const dup = dupBadge(dupWorlds(manager, t));
+            if (dup) top.append(dup);
+            const meta = el('p', undefined, 'wbw-why');
+            if (e.key?.length) {
+                meta.append(el('span', '关键词 ', 'wbw-k'));
+                e.key.slice(0, 6).forEach((key, i) => { if (i) meta.append('、'); meta.append(highlight(key, term)); });
+                meta.append(' · ');
+            }
+            meta.append(el('span', '状态 ', 'wbw-k'), entryBadges(manager, e, s).map(([text]) => text).join('、'));
+            const chosen = entryPickSel.value === k;
+            const pickBtn = button(chosen ? '✓ 已选为调整对象' : '选为调整对象', () => {
+                entryPickSel.value = k;
+                pickCollapsed = true;
+                renderPickResults();
+            });
+            pickBtn.dataset.active = String(chosen);
+            const acts = el('div', undefined, 'wsm-data-actions');
+            acts.append(pickBtn);
+            row.append(top, meta, acts);
+            nodes.push(row);
+        }
+        pickResults.replaceChildren(...nodes);
+    }
+    pickSearch.addEventListener('input', () => {
+        pickCollapsed = false;
+        renderPickResults();
+    });
+    entryPickSel.addEventListener('change', renderPickResults);
+    const planGrid = el('div', undefined, 'wsm-rules wbw-plan-grid');
+    planRoundsField.wrap.querySelector('.wsm-field-label').textContent = '持续轮数（默认 1 轮）';
+    tempCapWrap.querySelector('.wsm-field-label').textContent = '临时绿灯名额（可选）';
+    planGrid.append(planRoundsField.wrap, tempCapWrap);
+    const previewNote = el('details', undefined, 'wbw-inline-note');
+    previewNote.append(
+        el('summary', '仅补资料不附带登场要求 · 查看说明'),
         el('small', '默认不改变原世界书或其他聊天；选择「仅补充角色资料」绝不会附加登场写作要求。', 'wsm-help'),
+    );
+    previewInner.append(
         planBanner,
+        pickSearchWrap,
+        pickResults,
         entryPickSel,
         actionPickSel,
-        planRoundsField.wrap,
-        tempCapWrap,
+        actionHint,
+        planGrid,
         previewBtns,
         previewOutput,
+        previewNote,
     );
     previewCard.append(previewInner);
 
@@ -642,6 +856,8 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
 
         const sc = manager.chatIdentity;
         const plan = manager.interventionService.getPlan(sc);
+        renderActionHint();
+        if (pickSearch.value.trim()) renderPickResults();
         if (plan && manager.interventionService.hasActivePlan(sc)) {
             const titles = new Map(Array.from(entryPickSel.options, o => [o.value, o.textContent]));
             const describe = key => {
@@ -652,7 +868,11 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
             const list = (label, keys) => {
                 for (const key of keys) {
                     const conflict = label !== '临时排除' && plan.excludeKeys.includes(key);
-                    planBanner.append(el('div', label + '　' + describe(key) + (conflict ? '（排除优先，此项不生效）' : '')));
+                    const row = el('div', undefined, 'wbw-plan-item');
+                    const tag = label === '仅补资料' ? modeTag('lore') : label === '补资料并附加登场引导' ? modeTag('guide') : null;
+                    if (tag) row.append(tag);
+                    row.append(el('span', label + '　' + describe(key) + (conflict ? '（排除优先，此项不生效）' : '')));
+                    planBanner.append(row);
                 }
             };
             list('优先保留', plan.priorityKeys);
@@ -775,23 +995,47 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
 
     const versionNote = el('p', '', 'wsm-help wsm-version');
 
+    const jumpTo = (cardNode, focusNode = null) => {
+        if (cardNode && 'open' in cardNode) cardNode.open = true;
+        const scroller = root.closest('.wbw-body');
+        const targetEl = focusNode || cardNode;
+        if (scroller && targetEl) {
+            const sr = scroller.getBoundingClientRect();
+            const tr = targetEl.getBoundingClientRect();
+            scroller.scrollTop += tr.top - sr.top - 6;
+        } else {
+            targetEl?.scrollIntoView?.({ block: 'start' });
+        }
+        focusNode?.focus?.();
+    };
+    const quickNav = el('nav', undefined, 'wbw-quick-nav');
+    quickNav.setAttribute('aria-label', '常用功能直达');
+    quickNav.append(
+        button('逐楼明细', () => jumpTo(inspectCard), 'menu_button wbw-quick-btn'),
+        button('下轮预演', () => jumpTo(previewCard), 'menu_button wbw-quick-btn'),
+        button('人物搜索', () => jumpTo(previewCard, pickSearch), 'menu_button wbw-quick-btn'),
+        button('手动冻结', () => {
+            if (mode !== 'manual') {
+                mode = 'manual';
+                render();
+            }
+            jumpTo(modeTabs);
+        }, 'menu_button wbw-quick-btn'),
+    );
+
+    const colMain = el('div', undefined, 'wsm-col wsm-col-main');
+    colMain.append(coreCard, inspectCard, previewCard, insightsCard);
+    const colSide = el('div', undefined, 'wsm-col wsm-col-side');
+    colSide.append(modeTabs, hint, manualActions, search, filters, toolbar, list, moreDetails);
+    const columns = el('div', undefined, 'wsm-columns');
+    columns.append(colMain, colSide);
     body.append(
-        storageNotice,
         summary,
+        quickNav,
+        storageNotice,
         notice,
         orphans,
-        coreCard,
-        inspectCard,
-        previewCard,
-        insightsCard,
-        modeTabs,
-        hint,
-        manualActions,
-        search,
-        filters,
-        toolbar,
-        list,
-        moreDetails,
+        columns,
         versionNote,
     );
 
@@ -829,6 +1073,11 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
         if (document.activeElement !== capAiMinHits.input) capAiMinHits.input.value = manager.settings.capAiMinHits;
         if (document.activeElement !== delay.input) delay.input.value = manager.settings.delay;
         if (document.activeElement !== cooldown.input) cooldown.input.value = manager.settings.cooldown;
+
+        const capBrief = manager.settings.capEnabled
+            ? ` · 上限 ${manager.settings.capLimit}${manager.settings.capAiMinHits > 1 ? ` · AI≥${manager.settings.capAiMinHits}` : ''}`
+            : '';
+        coreSummaryMeta.textContent = `${manager.settings.enabled ? '已启用' : '已暂停'} · 冷却 ${manager.settings.cooldown}${capBrief}`;
 
         storageNotice.hidden = Boolean(manager.settings.storageNoticeSeen);
         versionNote.textContent = `版本 ${VERSION}` + (manager.hostVersion ? ` · 酒馆 ${manager.hostVersion}` : '') + (manager.hostVersion && !/^1\.19\./.test(manager.hostVersion) ? '（本版本主要在 1.19 上验证）' : '');
@@ -960,6 +1209,8 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
             const row = el('div', undefined, 'wsm-entry');
             const name = e.comment?.trim() || (e.key ?? []).join('、') || `未命名条目 #${e.uid}`;
             const pick = checkbox(name, Boolean(isSelected(e)), selected => selectEntry(e, selected));
+            const dupNode = dupBadge(dupWorlds(manager, entryTitle(e)));
+            if (dupNode) pick.wrap.append(dupNode);
             pick.input.dataset.wsmFocus = entryKey(e.world, e.uid);
             const s = manager.entryStatus(e);
             const statusEl = el('div', undefined, 'wsm-entry-status');

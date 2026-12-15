@@ -156,7 +156,19 @@ export function createFloorBarService({ getContext, openModuleTab }) {
             if (chip.tone) btn.dataset.tone = chip.tone;
             btn.dataset.open = String(isOpen);
             btn.setAttribute('aria-expanded', String(isOpen));
-            btn.textContent = chip.label;
+            if (Array.isArray(chip.segments) && chip.segments.length) {
+                // 0.9.5：分段渲染，窄屏时按段整体换行（如“冷却/冻结1”不拆开）；label 仍作为无障碍名称。
+                btn.setAttribute('aria-label', chip.label);
+                for (const seg of chip.segments) {
+                    const span = document.createElement('span');
+                    span.className = 'wbw-floor-seg';
+                    if (seg.kind) span.dataset.kind = seg.kind;
+                    span.textContent = seg.text;
+                    btn.append(span);
+                }
+            } else {
+                btn.textContent = chip.label;
+            }
             if (chip.title) btn.title = chip.title;
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();

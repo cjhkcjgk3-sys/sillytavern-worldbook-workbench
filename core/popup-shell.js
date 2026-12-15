@@ -21,25 +21,43 @@ export function attachPopupResize(dlg, { initialSize = null, onSizeChange } = {}
     if (globalThis.getComputedStyle?.(dlg).position === 'static') dlg.style.position = 'relative';
     for (const stale of dlg.querySelectorAll('.wbw-resize-handle')) stale.remove();
 
+    let preferredSize = initialSize ? { ...initialSize } : null;
     let currentSize = null;
-    const applySize = size => {
-        const clamped = clampPopupSize(size, { width: window.innerWidth, height: window.innerHeight });
+    const readViewport = () => {
+        const vv = globalThis.visualViewport;
+        const width = Math.round(vv?.width || globalThis.innerWidth || 390);
+        const height = Math.round(vv?.height || globalThis.innerHeight || 640);
+        return { width, height };
+    };
+    const syncViewportState = () => {
+        const { width, height } = readViewport();
+        dlg.style.setProperty('--wbw-vvh', `${height}px`);
+        dlg.dataset.wbwShort = String(height <= 500 && width < 680);
+        dlg.dataset.wbwLandscape = String(width >= 560 && height <= 540);
+        return { width, height };
+    };
+    const applySize = (size, { remember = false } = {}) => {
+        const vp = syncViewportState();
+        const clamped = clampPopupSize(size, vp);
         if (!clamped) {
+            if (remember) preferredSize = null;
             dlg.style.width = '';
             dlg.style.height = '';
             currentSize = null;
             return null;
         }
+        if (remember) preferredSize = { width: Math.round(size.width), height: Math.round(size.height) };
         dlg.style.width = `${clamped.width}px`;
         dlg.style.height = `${clamped.height}px`;
         currentSize = clamped;
         return clamped;
     };
     const resetSize = () => {
-        applySize(null);
+        applySize(null, { remember: true });
         onSizeChange?.(null);
     };
-    if (initialSize) applySize(initialSize);
+    syncViewportState();
+    if (preferredSize) applySize(preferredSize);
 
     const handle = document.createElement('button');
     handle.type = 'button';
@@ -98,7 +116,7 @@ export function attachPopupResize(dlg, { initialSize = null, onSizeChange } = {}
         const dy = event.clientY - drag.startY;
         if (!drag.moved && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) drag.moved = true;
         if (!drag.moved) return;
-        applySize({ width: drag.startW + dx * 2, height: drag.startH + dy * 2 });
+        applySize({ width: drag.startW + dx * 2, height: drag.startH + dy * 2 }, { remember: true });
     };
 
     const endDrag = event => {
@@ -109,8 +127,8 @@ export function attachPopupResize(dlg, { initialSize = null, onSizeChange } = {}
         try {
             if (handle.hasPointerCapture?.(event.pointerId)) handle.releasePointerCapture(event.pointerId);
         } catch {}
-        if (finished.moved && currentSize) {
-            onSizeChange?.(currentSize);
+        if (finished.moved && preferredSize) {
+            onSizeChange?.({ ...preferredSize });
         } else if (event.type === 'pointerup' && finished.pointerType !== 'mouse') {
             lastTapAt = Date.now();
         }
@@ -133,37 +151,81 @@ export function attachPopupResize(dlg, { initialSize = null, onSizeChange } = {}
         if (!step) return;
         event.preventDefault();
         const rect = dlg.getBoundingClientRect();
-        const applied = applySize({ width: rect.width + step[0], height: rect.height + step[1] });
-        if (applied) onSizeChange?.(applied);
+        const next = { width: rect.width + step[0], height: rect.height + step[1] };
+        const applied = applySize(next, { remember: true });
+        if (applied && preferredSize) onSizeChange?.({ ...preferredSize });
+    };
+
+    let focusTimer = null;
+    const ensureFocusedInputVisible = target => {
+        const input = target && dlg.contains(target) && target.matches?.('input:not([type="checkbox"]):not([type="radio"]), textarea')
+            ? target
+            : null;
+        if (!input) return;
+        const { height } = readViewport();
+        if (height > 540) return;
+        const body = dlg.querySelector('#worldbook-workbench .wbw-body');
+        if (!body || !body.contains(input)) return;
+        const br = body.getBoundingClientRect();
+        const ir = input.getBoundingClientRect();
+        if (ir.top < br.top + 4 || ir.top > br.top + Math.min(48, br.height * 0.28)) {
+            body.scrollTop += ir.top - br.top - 6;
+        }
     };
 
     const onViewportResize = () => {
-        if (!currentSize) return;
-        const applied = applySize(currentSize);
-        if (applied) onSizeChange?.(applied);
+        syncViewportState();
+        if (preferredSize) {
+            // Re-clamp against current viewport without overwriting preferredSize on transient IME shrink
+            applySize(preferredSize, { remember: false });
+        }
+        const active = globalThis.document?.activeElement;
+        if (active && dlg.contains(active)) ensureFocusedInputVisible(active);
     };
 
+    const onFocusIn = event => {
+        if (focusTimer !== null) globalThis.clearTimeout(focusTimer);
+        focusTimer = globalThis.setTimeout(() => {
+            focusTimer = null;
+            syncViewportState();
+            ensureFocusedInputVisible(event.target);
+        }, 60);
+    };
+
+    const vv = globalThis.visualViewport;
     handle.addEventListener('pointerdown', onPointerDown);
     handle.addEventListener('pointermove', onPointerMove);
     handle.addEventListener('pointerup', endDrag);
     handle.addEventListener('pointercancel', endDrag);
     handle.addEventListener('dblclick', onDblClick);
     handle.addEventListener('keydown', onKeyDown);
-    window.addEventListener('resize', onViewportResize);
+    dlg.addEventListener('focusin', onFocusIn);
+    globalThis.addEventListener?.('resize', onViewportResize);
+    vv?.addEventListener?.('resize', onViewportResize);
 
     return {
         reset: resetSize,
+        getPreferredSize: () => (preferredSize ? { ...preferredSize } : null),
         destroy() {
             drag = null;
+            if (focusTimer !== null) {
+                globalThis.clearTimeout(focusTimer);
+                focusTimer = null;
+            }
             handle.removeEventListener('pointerdown', onPointerDown);
             handle.removeEventListener('pointermove', onPointerMove);
             handle.removeEventListener('pointerup', endDrag);
             handle.removeEventListener('pointercancel', endDrag);
             handle.removeEventListener('dblclick', onDblClick);
             handle.removeEventListener('keydown', onKeyDown);
-            window.removeEventListener('resize', onViewportResize);
+            dlg.removeEventListener('focusin', onFocusIn);
+            globalThis.removeEventListener?.('resize', onViewportResize);
+            vv?.removeEventListener?.('resize', onViewportResize);
             handle.remove();
             dlg.classList.remove('wbw-resizing', 'wbw-dialog');
+            delete dlg.dataset.wbwShort;
+            delete dlg.dataset.wbwLandscape;
+            dlg.style.removeProperty('--wbw-vvh');
             dlg.style.width = '';
             dlg.style.height = '';
             dlg.style.position = prevPos;

@@ -105,12 +105,14 @@ export async function mount(modCtx) {
             }
             const skipped = info.capSkipped.length + info.aiBelowMin.length;
             const parts = [`注入${info.confirmed.length}`];
-            if (skipped > 0 || info.capOn) parts.push(`跳过${skipped}`);
-            if (info.unconfirmed.length > 0) parts.push(`待确认${info.unconfirmed.length}`);
-            if (info.preFiltered.length > 0) parts.push(`冷却/冻结${info.preFiltered.length}`);
-            if (info.status !== 'ok') parts.push('部分未知');
+            const segments = [{ text: '世界书' }, { text: `注入${info.confirmed.length}`, kind: 'inject' }];
+            if (skipped > 0 || info.capOn) { parts.push(`跳过${skipped}`); segments.push({ text: `跳过${skipped}`, kind: 'quota' }); }
+            if (info.unconfirmed.length > 0) { parts.push(`待确认${info.unconfirmed.length}`); segments.push({ text: `待确认${info.unconfirmed.length}`, kind: 'pending' }); }
+            if (info.preFiltered.length > 0) { parts.push(`冷却/冻结${info.preFiltered.length}`); segments.push({ text: `冷却/冻结${info.preFiltered.length}`, kind: 'cool' }); }
+            if (info.status !== 'ok') { parts.push('部分未知'); segments.push({ text: '部分未知', kind: 'unknown' }); }
             return {
                 label: `世界书 ${parts.join(' · ')}`,
+                segments,
                 tone: info.status !== 'ok' || info.unconfirmed.length > 0 ? 'warn' : (info.confirmed.length > 0 ? 'ok' : 'muted'),
                 title: '点击展开本楼世界书注入、跳过与冷却/冻结明细',
                 renderDrawer: container => container.append(renderFloorInspectionView(info, { manager })),

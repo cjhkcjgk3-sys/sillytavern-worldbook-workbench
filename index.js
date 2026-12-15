@@ -8,7 +8,17 @@ import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.9.4';
+const PLUGIN_VERSION = '0.9.6';
+// 0.9.5 UI：模块入口副标题，仅用于展示，不参与模块逻辑。
+const TAB_HINTS = {
+    worldbook_editor: '聊天改书',
+    role_card_batch: '名单与图库',
+    worldbook_switch: '冷却 · 注入明细',
+    worldbook_updater: '对照更新',
+    stream_buffer: '流式缓冲',
+    message_stats: 'Token 计数',
+    __modules__: '启停 · 诊断',
+};
 const INTERCEPTOR = 'worldbookWorkbench_interceptGeneration';
 const MODULES_TAB_ID = '__modules__';
 
@@ -214,6 +224,8 @@ function switchTab(nextTab) {
     activeTab = nextTab;
     diagnostics?.recordTabView(nextTab);
     renderKernelUI();
+    const bodyNode = root?.querySelector('[data-workbench-body]');
+    if (bodyNode) bodyNode.scrollTop = 0;
     if (openPopup && nextTab !== MODULES_TAB_ID) {
         const matched = kernel?.getActiveInstances().find(item => item.id === nextTab);
         try { matched?.instance?.onPopupOpen?.(); } catch (err) { console.error('[工作台]', err); }
@@ -223,6 +235,12 @@ function switchTab(nextTab) {
 function renderDiagnosticsUI() {
     if (!root) return;
     const diagPanel = root.querySelector('[data-diagnostics-panel]');
+    root.querySelector('[data-manage-head]')?.addEventListener('click', () => switchTab(MODULES_TAB_ID));
+    root.querySelector('[data-workbench-close]')?.addEventListener('click', () => {
+        const okBtn = openPopup?.dlg?.querySelector('.popup-button-ok');
+        if (okBtn) okBtn.click();
+        else openPopup?.completeAffirmative?.();
+    });
     const badge = root.querySelector('[data-diagnostics-badge]');
     const modulesNode = root.querySelector('[data-diagnostics-modules]');
     const issuesNode = root.querySelector('[data-diagnostics-issues]');
@@ -326,7 +344,14 @@ function renderKernelUI() {
     }
 
     const summary = root.querySelector('[data-module-summary]');
-    if (summary) summary.textContent = `${activeStates.length}/${states.length} 已启用`;
+    if (summary) summary.textContent = `${activeStates.length}/${states.length}`;
+
+    const manageHead = root.querySelector('[data-manage-head]');
+    if (manageHead) {
+        const isManage = currentTab === MODULES_TAB_ID;
+        manageHead.dataset.active = String(isManage);
+        manageHead.setAttribute('aria-selected', String(isManage));
+    }
 
     const tabsNode = root.querySelector('[data-workbench-tabs]');
     if (tabsNode) {
@@ -335,16 +360,24 @@ function renderKernelUI() {
             ...activeStates.map(s => ({ id: s.id, label: s.tabLabel || s.title })),
             { id: MODULES_TAB_ID, label: '模块管理' },
         ];
+        tabsNode.dataset.moduleCount = String(activeStates.length);
+        let activeBtn = null;
         for (const tab of tabs) {
-            const btn = el('button', tab.label, 'wbw-tab');
+            const btn = el('button', undefined, 'wbw-tab');
+            btn.append(el('b', tab.label, 'wbw-tab-label'));
+            if (TAB_HINTS[tab.id]) btn.append(el('small', TAB_HINTS[tab.id], 'wbw-tab-hint'));
             btn.type = 'button';
             btn.setAttribute('role', 'tab');
             btn.dataset.tabId = tab.id;
             const isActive = currentTab === tab.id;
             btn.dataset.active = String(isActive);
             btn.setAttribute('aria-selected', String(isActive));
+            if (isActive) activeBtn = btn;
             btn.addEventListener('click', () => switchTab(tab.id));
             tabsNode.append(btn);
+        }
+        if (activeBtn && openPopup?.dlg?.dataset?.wbwShort === 'true') {
+            activeBtn.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
         }
     }
 
@@ -474,10 +507,17 @@ function mount() {
     root.innerHTML = `<div class="wbw-header">
             <div class="wbw-title-row">
                 <h3 class="wbw-title">酒馆工作台</h3>
-                <span class="wbw-badge" data-tone="info" data-module-summary></span>
+                <div class="wbw-header-actions">
+                    <button type="button" class="wbw-tab wbw-manage-head" role="tab" data-tab-id="__modules__" data-manage-head>
+                        <b class="wbw-tab-label">模块管理</b>
+                        <span class="wbw-badge" data-tone="info" data-module-summary></span>
+                    </button>
+                    <button type="button" class="menu_button wbw-top-close" data-workbench-close>完成</button>
+                </div>
             </div>
-            <div class="wbw-tabs" role="tablist" aria-label="功能模块切换" data-workbench-tabs></div>
         </div>
+        <div class="wbw-shell">
+        <div class="wbw-tabs" role="tablist" aria-label="功能模块切换" data-workbench-tabs></div>
         <div class="wbw-body" data-workbench-body>
             <section class="wbw-module-manager" data-module-manager hidden>
                 <div data-module-list class="wbw-module-list"></div>
@@ -503,10 +543,17 @@ function mount() {
                 </details>
             </section>
             <div data-module-slots class="wbw-module-slots"></div>
+        </div>
         </div>`;
     hostStage.appendChild(root);
 
     const diagPanel = root.querySelector('[data-diagnostics-panel]');
+    root.querySelector('[data-manage-head]')?.addEventListener('click', () => switchTab(MODULES_TAB_ID));
+    root.querySelector('[data-workbench-close]')?.addEventListener('click', () => {
+        const okBtn = openPopup?.dlg?.querySelector('.popup-button-ok');
+        if (okBtn) okBtn.click();
+        else openPopup?.completeAffirmative?.();
+    });
     const diagStatus = root.querySelector('[data-diagnostics-status]');
     const diagPreview = root.querySelector('[data-diagnostics-preview]');
     diagPanel?.addEventListener('toggle', () => renderDiagnosticsUI());
