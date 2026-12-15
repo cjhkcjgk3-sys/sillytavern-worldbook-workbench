@@ -1,5 +1,4 @@
 import { supportedVersion, isCompatibleVersion } from './core.js';
-import { createFloorBarService } from '../../core/floor-bar.js';
 import { Manager } from './controller.js';
 import { createAdapter } from './host-adapter.js';
 import { isReply } from './timeline.js';
@@ -64,12 +63,7 @@ export async function mount(modCtx) {
 
     let ui = null;
     let panelEl = null;
-    // 0.9.x has no shared floor service. Scope this one to the switch module.
-    const ownBar = hasDom && !modCtx.hostApis?.floorBar
-        ? createFloorBarService({ getContext: () => modCtx.getHostContext() })
-        : null;
-    const floorBar = modCtx.hostApis?.floorBar ?? ownBar;
-    if (ownBar) modCtx.signal?.addEventListener('abort', () => ownBar.destroy(), { once: true });
+    const floorBar = modCtx.hostApis?.floorBar ?? null;
 
     const manager = new Manager(
         () => modCtx.getHostContext(),

@@ -1,0 +1,108 @@
+.wbw-lr-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+    align-items: end;
+}
+
+.wbw-lr-diff {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.16);
+    font-size: 0.86em;
+    overflow-wrap: anywhere;
+}
+
+.wbw-lr-diff del {
+    color: #e57373;
+    text-decoration: line-through;
+}
+
+.wbw-lr-diff ins {
+    color: #5ec269;
+    text-decoration: none;
+}
+
+.wbw-lr-error-banner {
+    padding: 6px 10px;
+    border-left: 3px solid #e57373;
+    background: rgba(229, 115, 115, 0.15);
+    border-radius: 0 6px 6px 0;
+    font-size: 0.88em;
+}
+
+.wbw-lr-armed-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 10px;
+    border-left: 3px solid #5ec269;
+    background: rgba(94, 194, 105, 0.14);
+    border-radius: 0 6px 6px 0;
+    font-size: 0.86em;
+}
+
+.wbw-lr-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 9998;
+    background: rgba(10, 10, 14, 0.54);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    overflow-y: auto;
+    padding: 12px;
+}
+
+.wbw-lr-modal {
+    margin: auto;
+    width: min(480px, calc(100dvw - 20px));
+    max-height: none;
+    background: var(--SmartThemeBlurTintColor, #1c1c22);
+    color: var(--SmartThemeBodyColor, #e8e8e8);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(180, 180, 180, 0.35));
+    border-radius: 10px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.48);
+    box-sizing: border-box;
+}
+
+.wbw-lr-fav-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+
+.wbw-lr-fav-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.wbw-lr-fav-pill .menu_button {
+    width: auto;
+    min-height: 28px;
+    padding: 2px 8px;
+    font-size: 0.85em;
+}
+
+.wbw-lr-floor-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+@media (max-width: 480px) {
+    .wbw-lr-grid-2 {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
