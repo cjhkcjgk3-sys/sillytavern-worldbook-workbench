@@ -8,7 +8,7 @@ import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.9.3';
+const PLUGIN_VERSION = '0.9.4';
 const INTERCEPTOR = 'worldbookWorkbench_interceptGeneration';
 const MODULES_TAB_ID = '__modules__';
 
@@ -161,7 +161,7 @@ function createKernelInstance() {
         id: 'worldbook_switch',
         title: '世界书自动开关',
         tabLabel: '自动开关',
-        description: '按回合自动冷却已注入条目、控制单回合绿灯触发上限，并支持按楼层时间线手动冻结。',
+        description: '按回合管理冷却、冻结和绿灯名额。查看每楼注入与跳过的条目和原因，预演下一轮并临时调整。',
         defaultEnabled: false,
         load: () => import('./modules/worldbook-switch/index.js'),
     });

@@ -1,7 +1,7 @@
 /** Pure cooldown and per-turn green-cap rules. A round is opened by an anchor message (normally a user message). */
 export const ID = 'worldbook_switch_manager';
-export const VERSION = '1.3.3';
-export const DEFAULTS = Object.freeze({ enabled: true, automatic: true, delay: 0, cooldown: 1, includeConstant: false, aiTurns: false, capEnabled: false, capLimit: 5, capAiMinHits: 1, selection: {} });
+export const VERSION = '1.4.0';
+export const DEFAULTS = Object.freeze({ enabled: true, automatic: true, delay: 0, cooldown: 1, includeConstant: false, aiTurns: false, capEnabled: false, capLimit: 5, capAiMinHits: 1, showFloorDetail: true, selection: {} });
 export const entryKey = (world, uid) => JSON.stringify([String(world), String(uid)]);
 export const parseKey = key => { try { const [world, uid] = JSON.parse(key); return { world, uid }; } catch { return null; } };
 export const integer = (value, min = 0) => Math.max(min, Math.min(100000, Math.trunc(Number(value) || min)));
@@ -32,6 +32,7 @@ export function settingsWithDefaults(value = {}) {
         capEnabled: Boolean(value.capEnabled ?? DEFAULTS.capEnabled),
         capLimit: integer(value.capLimit ?? DEFAULTS.capLimit, 1),
         capAiMinHits: integer(value.capAiMinHits ?? DEFAULTS.capAiMinHits, 1),
+        showFloorDetail: value.showFloorDetail ?? DEFAULTS.showFloorDetail,
         delay: integer(value.delay), cooldown: integer(value.cooldown ?? 1, 1),
         selection: normalizeSelection(value.selection),
     };
@@ -154,9 +155,16 @@ function collectKeyIntervals(msgCache, rawKey, { caseSensitive = false, matchWho
 /** Count non-overlapping keyword hits in a message so overlapping aliases count once. */
 function scanKeyMatches(msgCache, keys, opts) {
     let intervals = null;
-    for (const k of keys) intervals = collectKeyIntervals(msgCache, k, opts, intervals);
-    if (!intervals) return { count: 0, firstPos: -1 };
-    if (intervals.length === 1) return { count: 1, firstPos: intervals[0][0] };
+    const matchedKeys = [];
+    for (const k of keys) {
+        const beforeLen = intervals?.length ?? 0;
+        intervals = collectKeyIntervals(msgCache, k, opts, intervals);
+        if ((intervals?.length ?? 0) > beforeLen && typeof k === 'string' && k.trim() && !matchedKeys.includes(k.trim())) {
+            matchedKeys.push(k.trim());
+        }
+    }
+    if (!intervals) return { count: 0, firstPos: -1, matchedKeys };
+    if (intervals.length === 1) return { count: 1, firstPos: intervals[0][0], matchedKeys };
     intervals.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
     let count = 1, curEnd = intervals[0][1];
     for (let i = 1; i < intervals.length; i++) {
@@ -168,16 +176,27 @@ function scanKeyMatches(msgCache, keys, opts) {
             curEnd = end;
         }
     }
-    return { count, firstPos: intervals[0][0] };
+    return { count, firstPos: intervals[0][0], matchedKeys };
 }
-/** Rank only native-accepted candidates. Mentions are a priority hint, never activation eligibility.
- * No macros are executed, no secondary/probability/group/budget rules are reimplemented.
- * `used` contains successful, visible same-round reservations (entryKey strings).
+
+export function entryDisplayTitle(entry) {
+    const comment = typeof entry?.comment === 'string' ? entry.comment.trim() : '';
+    if (comment) return comment.slice(0, 48);
+    const keys = Array.isArray(entry?.key) ? entry.key.map(k => String(k ?? '').trim()).filter(Boolean) : [];
+    if (keys.length) return keys.slice(0, 2).join('、').slice(0, 48);
+    return `条目 #${entry?.uid ?? '?'}`;
+}
+
+/**
+ * Detailed green-cap evaluation returning kept, capSkipped, aiBelowMin, and flattened victims
+ * while preserving exact 0.9.3 ranking, thresholds, and reservation semantics.
  */
-export function selectGreenCapVictims(entries, chat, settings, defaults = {}, used = new Set()) {
-    if (!settings.enabled || !settings.capEnabled || !Array.isArray(entries)) return [];
-    const limit = integer(settings.capLimit ?? 5, 1);
-    const aiMinHits = integer(settings.capAiMinHits ?? 1, 1);
+export function evaluateGreenCap(entries, chat, settings, defaults = {}, used = new Set()) {
+    const limit = integer(settings?.capLimit ?? 5, 1);
+    const aiMinHits = integer(settings?.capAiMinHits ?? 1, 1);
+    if (!settings?.enabled || !settings?.capEnabled || !Array.isArray(entries)) {
+        return { enabled: false, limit, aiMinHits, victims: [], kept: [], capSkipped: [], aiBelowMin: [] };
+    }
     const candidates = new Map();
     let maxDepth = 0;
     for (const e of entries) {
@@ -193,7 +212,7 @@ export function selectGreenCapVictims(entries, chat, settings, defaults = {}, us
     // One bounded array with lazy lowercasing, no per-depth arrays or joined text cache (A05).
     const messages = [];
     for (let i = (chat?.length ?? 0) - 1; i >= 0 && messages.length < maxDepth; i--) {
-        if (chat[i] && !chat[i].is_system) messages.push({ raw: chat[i].mes ?? '', lower: null, isUser: Boolean(chat[i].is_user) });
+        if (chat[i] && !chat[i].is_system) messages.push({ raw: chat[i].mes ?? '', lower: null, isUser: Boolean(chat[i].is_user), chatIndex: i });
     }
     const lastUser = messages.findIndex(m => m.isUser);
     const blocked = [];
@@ -201,6 +220,8 @@ export function selectGreenCapVictims(entries, chat, settings, defaults = {}, us
     for (const c of candidates.values()) {
         let userHits = 0, aiHits = 0, latestUserHits = 0;
         let latestUserPos = Infinity, bestAge = Infinity, bestPos = Infinity;
+        const matchedKeys = [];
+        const hitFloors = [];
         const keys = Array.isArray(c.entry.key) ? c.entry.key : [];
         const opts = {
             caseSensitive: c.entry.caseSensitive ?? defaults.caseSensitive ?? false,
@@ -209,8 +230,12 @@ export function selectGreenCapVictims(entries, chat, settings, defaults = {}, us
         const depthLimit = Math.min(c.depth, messages.length);
         for (let j = 0; j < depthLimit; j++) {
             const m = messages[j];
-            const { count, firstPos } = scanKeyMatches(m, keys, opts);
+            const { count, firstPos, matchedKeys: msgKeys } = scanKeyMatches(m, keys, opts);
             if (!count) continue;
+            for (const mk of msgKeys) {
+                if (matchedKeys.length < 4 && !matchedKeys.includes(mk)) matchedKeys.push(mk);
+            }
+            if (hitFloors.length < 4) hitFloors.push({ chatIndex: m.chatIndex, isUser: m.isUser, count, firstPos });
             if (m.isUser) {
                 userHits += count;
                 if (j === lastUser) {
@@ -227,7 +252,19 @@ export function selectGreenCapVictims(entries, chat, settings, defaults = {}, us
         }
         const totalHits = userHits + aiHits;
         const tier = latestUserHits > 0 ? 0 : totalHits > 0 ? 1 : 2;
-        const record = { ...c, userHits, aiHits, latestUserHits, totalHits, latestUserPos, bestAge, bestPos, tier };
+        const record = {
+            ...c,
+            userHits,
+            aiHits,
+            latestUserHits,
+            totalHits,
+            latestUserPos,
+            bestAge,
+            bestPos,
+            tier,
+            matchedKeys,
+            hitFloors,
+        };
         const isAiBlocked = aiMinHits > 1 && !used.has(c.key) && userHits === 0 && aiHits > 0 && aiHits < aiMinHits;
         if (isAiBlocked) blocked.push(record);
         else eligible.push(record);
@@ -245,7 +282,53 @@ export function selectGreenCapVictims(entries, chat, settings, defaults = {}, us
     const keep = new Set(ranked.filter(c => used.has(c.key)).slice(0, limit).map(c => c.key));
     let remaining = Math.max(0, limit - used.size);
     for (const c of ranked) if (!used.has(c.key) && remaining > 0) { keep.add(c.key); remaining--; }
-    return [...blocked, ...ranked.filter(c => !keep.has(c.key))].flatMap(c => c.copies);
+
+    const toSummary = (c, rank = null) => ({
+        key: c.key,
+        world: String(c.entry.world),
+        uid: String(c.entry.uid),
+        title: entryDisplayTitle(c.entry),
+        rank,
+        tier: c.tier,
+        userHits: c.userHits,
+        aiHits: c.aiHits,
+        latestUserHits: c.latestUserHits,
+        totalHits: c.totalHits,
+        matchedKeys: c.matchedKeys,
+        hitFloors: c.hitFloors,
+        reserved: used.has(c.key),
+    });
+
+    const kept = [];
+    const capSkipped = [];
+    ranked.forEach((c, idx) => {
+        const summary = toSummary(c, idx + 1);
+        if (keep.has(c.key)) kept.push(summary);
+        else capSkipped.push(summary);
+    });
+    const aiBelowMin = blocked.map(c => ({
+        ...toSummary(c, null),
+        minRequired: aiMinHits,
+    }));
+    const victims = [...blocked, ...ranked.filter(c => !keep.has(c.key))].flatMap(c => c.copies);
+
+    return {
+        enabled: true,
+        limit,
+        aiMinHits,
+        victims,
+        kept,
+        capSkipped,
+        aiBelowMin,
+    };
+}
+
+/** Rank only native-accepted candidates. Mentions are a priority hint, never activation eligibility.
+ * No macros are executed, no secondary/probability/group/budget rules are reimplemented.
+ * `used` contains successful, visible same-round reservations (entryKey strings).
+ */
+export function selectGreenCapVictims(entries, chat, settings, defaults = {}, used = new Set()) {
+    return evaluateGreenCap(entries, chat, settings, defaults, used).victims;
 }
 export function promptText(value) {
     if (typeof value === 'string') return value;

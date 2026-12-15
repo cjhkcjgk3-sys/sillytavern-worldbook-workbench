@@ -1,0 +1,64 @@
+{
+  "switch": {
+    "enabled": true,
+    "selection": {},
+    "capEnabled": true,
+    "capLimit": 1,
+    "capAiMinHits": 2,
+    "scanDepth": 2,
+    "chat": [
+      {
+        "is_user": false,
+        "mes": "小雨来了，小雨还带着阿青。"
+      },
+      {
+        "is_user": true,
+        "mes": "我找雨姐。"
+      }
+    ],
+    "accepted": [
+      {
+        "world": "甲",
+        "uid": 1,
+        "comment": "雨",
+        "key": [
+          "雨姐"
+        ]
+      },
+      {
+        "world": "乙",
+        "uid": 2,
+        "comment": "雨",
+        "key": [
+          "小雨"
+        ]
+      },
+      {
+        "world": "丙",
+        "uid": 3,
+        "comment": "青",
+        "key": [
+          "阿青"
+        ]
+      }
+    ],
+    "expected": {
+      "kept": [
+        "甲",
+        1
+      ],
+      "capSkipped": [
+        "乙",
+        2
+      ],
+      "aiBelowMin": [
+        "丙",
+        3
+      ]
+    },
+    "preFilterOnly": {
+      "cooldown": "丁/4",
+      "frozen": "戊/5"
+    }
+  }
+}
