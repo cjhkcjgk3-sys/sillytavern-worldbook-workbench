@@ -66,24 +66,23 @@ function decodeZipFilename(bytes, isUtf8Flag) {
     }
 }
 
-async function inflateRaw(compressedBytes) {
+async function inflateRaw(compressedBytes, maxBytes = MAX_SINGLE_ENTRY_BYTES) {
     if (typeof DecompressionStream !== 'function') {
         throw new Error('当前运行环境不支持 DecompressionStream，无法解压 DEFLATE 条目。');
     }
-    const ds = new DecompressionStream('deflate-raw');
-    const writer = ds.writable.getWriter();
-    await writer.write(compressedBytes);
-    await writer.close();
-    const reader = ds.readable.getReader();
+    // Always pipe through a Blob readable stream BEFORE reading so large entries (>64 KB)
+    // never deadlock on writable backpressure (calling writer.write before reading stalls forever!).
+    const stream = new Blob([compressedBytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    const reader = stream.getReader();
     const chunks = [];
     let total = 0;
     while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         total += value.byteLength;
-        if (total > MAX_SINGLE_ENTRY_BYTES) {
+        if (total > maxBytes) {
             await reader.cancel().catch(() => {});
-            throw new Error(`解压后体积超过单张上限（${Math.round(MAX_SINGLE_ENTRY_BYTES / 1048576)} MB）`);
+            throw new Error(`解压后体积超过单张上限（${Math.round(maxBytes / 1048576)} MB）`);
         }
         chunks.push(value);
     }
@@ -199,7 +198,7 @@ export function parseZipEntries(arrayBuffer, {
                 }
                 const slice = bytes.subarray(dataStart, dataEnd);
                 if (method === 0) return slice;
-                return await inflateRaw(slice);
+                return await inflateRaw(slice, maxSingleEntryBytes);
             },
             async readBlob() {
                 const raw = await this.readBytes();

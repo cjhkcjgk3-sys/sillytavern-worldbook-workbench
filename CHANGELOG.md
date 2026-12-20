@@ -191,3 +191,11 @@
   - 支持 `企业.png`、`企业_礼服.png`、`企业-泳装.png`、`企业（婚纱）.png`、`碧蓝航线/企业_泳装.png`、`[碧蓝航线] 企业_婚纱.png` 及可选「文件夹作为角色名」模式；
   - 导入前提供可编辑预览表（微调作品/角色主名/皮肤名），同角色自动合并归组并兼容现有角色与世界书条目名。
 - 优化视觉参考提示词（`DEFAULT_PORTRAIT_HINT`）：从偏重眼部改为全面还原人物整体视觉特征（发型发色、五官神态、瞳色细节、体型气质、服饰款式/配色/层叠结构及配饰鞋袜等全部可见特征），界面文案同步对齐。
+
+## 0.10.7（2026-12-20，开发候选）
+
+更新人：Gemini
+
+- 修复 `zip-reader.js` 解压大图（>64 KB）时的 `DecompressionStream` 背压死锁：原实现先 `await writer.write()` 写满整个压缩流再启动读取导致永久挂起；改为 `new Blob([compressedBytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))` 流式边读边解压，实测真实 `2.6 MB` 碧蓝航线双图原画 ZIP 解压仅需约 **30 ms**。
+- 修复 `character-portraits` 的单图上传与批量导入弹窗被工作台主 `<dialog>.showModal()` 遮挡在底层（导致界面看似卡在「正在读取压缩包…」）的问题：弹窗改为嵌套原生 `<dialog>.showModal()` 渲染在浏览器 top-layer 顶层，并补齐 Escape 事件隔离与关闭态隐藏规则。
+- 回归测试补齐 300 KB 随机二进制 `DEFLATE` 解压校验。

@@ -33,6 +33,29 @@
     min-width: 140px;
 }
 
+dialog.wbw-cp-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    width: 100dvw;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    border: none;
+    margin: 0;
+    padding: 12px;
+    background: rgba(10, 10, 14, 0.58);
+    overflow-y: auto;
+    box-sizing: border-box;
+}
+
+dialog.wbw-cp-modal-backdrop:not([open]) {
+    display: none !important;
+}
+
+dialog.wbw-cp-modal-backdrop::backdrop {
+    background: rgba(10, 10, 14, 0.45);
+}
+
 .wbw-cp-modal-backdrop {
     position: fixed;
     inset: 0;

@@ -118,15 +118,49 @@ export async function mount(modCtx) {
         }
         try { modalDisposeFn?.(); } catch {}
         modalDisposeFn = null;
-        activeModal?.remove();
-        activeModal = null;
+        if (activeModal) {
+            try { if (activeModal.open && typeof activeModal.close === 'function') activeModal.close(); } catch {}
+            activeModal.remove();
+            activeModal = null;
+        }
+    }
+
+    function mountTopLayerModal(box, { canClose = () => true } = {}) {
+        // SillyTavern's workbench popup uses native <dialog>.showModal() (browser top-layer),
+        // so appending a plain <div> with z-index to document.body gets buried underneath!
+        // Using a nested native <dialog>.showModal() guarantees it always floats on top.
+        const useDialog = typeof HTMLDialogElement !== 'undefined' && typeof document.createElement('dialog').showModal === 'function';
+        const overlay = el(useDialog ? 'dialog' : 'div', undefined, 'wbw-cp-modal-backdrop');
+        overlay.append(box);
+        if (useDialog) {
+            overlay.addEventListener('cancel', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (canClose()) closeModal();
+            });
+        }
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay && canClose()) closeModal();
+        });
+        modalKeyHandler = (e) => {
+            if (e.key === 'Escape') {
+                e.stopPropagation();
+                if (canClose()) closeModal();
+            }
+        };
+        document.addEventListener('keydown', modalKeyHandler, true);
+        document.body.appendChild(overlay);
+        if (useDialog) {
+            try { overlay.showModal(); } catch {}
+        }
+        activeModal = overlay;
+        return overlay;
     }
 
     function openBatchImportModal(rawItems, { sourceLabel = '批量文件', skipped = [] } = {}) {
         if (!hasDom || !storage) return;
         closeModal();
 
-        const overlay = el('div', undefined, 'wbw-cp-modal-backdrop');
         const box = el('div', undefined, 'wbw-cp-modal wbw-cp-modal-wide');
         box.setAttribute('role', 'dialog');
         box.setAttribute('aria-label', '批量导入角色立绘');
@@ -341,18 +375,12 @@ export async function mount(modCtx) {
         const actions = el('div', undefined, 'wbw-actions');
         actions.append(startBtn, cancelBtn);
         box.append(listWrap, progressNode, errBox, actions);
-        overlay.append(box);
-        overlay.addEventListener('click', e => { if (e.target === overlay && !importing) closeModal(); });
-        modalKeyHandler = e => { if (e.key === 'Escape' && !importing) closeModal(); };
-        document.addEventListener('keydown', modalKeyHandler, true);
-        document.body.appendChild(overlay);
-        activeModal = overlay;
+        mountTopLayerModal(box, { canClose: () => !importing });
     }
 
     function openUploadSkinModal(charObj) {
         if (!hasDom || !storage) return;
         closeModal();
-        const overlay = el('div', undefined, 'wbw-cp-modal-backdrop');
         const box = el('div', undefined, 'wbw-cp-modal');
         box.setAttribute('role', 'dialog');
         box.setAttribute('aria-label', `上传立绘皮肤 - ${charObj.name}`);
@@ -580,12 +608,7 @@ export async function mount(modCtx) {
         actions.append(saveBtn, cancelBtn);
 
         box.append(labelInp, setDefaultLbl, fileInp, cropHint, stageWrap, errNode, actions);
-        overlay.append(box);
-        overlay.addEventListener('click', e => { if (e.target === overlay) closeModal(); });
-        modalKeyHandler = e => { if (e.key === 'Escape') closeModal(); };
-        document.addEventListener('keydown', modalKeyHandler, true);
-        document.body.appendChild(overlay);
-        activeModal = overlay;
+        mountTopLayerModal(box, { canClose: () => true });
     }
 
     // --- Event hooks: ephemeral injection with zero window.fetch patch ---
@@ -853,6 +876,7 @@ export async function mount(modCtx) {
                     setStatus(`压缩包内未找到可用图片（已跳过 ${parsed.skipped.length} 项）。`);
                     return;
                 }
+                setStatus(`已读取「${file.name}」（共 ${parsed.entries.length} 张图片），请在弹窗中核对并点击「开始批量导入」。`);
                 openBatchImportModal(parsed.entries, { sourceLabel: file.name, skipped: parsed.skipped });
             } catch (err) {
                 setStatus(err?.message || '读取 ZIP 压缩包失败。');

@@ -341,11 +341,14 @@ function buildTestZip(items) {
     return Buffer.concat([...locals, cdBuf, eocd]);
 }
 
-test('parseZipEntries：真实 STORE/DEFLATE 解压、中文名、跳过 __MACOSX/非图/加密条目', async () => {
+test('parseZipEntries：真实 STORE/DEFLATE 大体积(>256KB)不死锁解压、中文名、跳过 __MACOSX/非图/加密条目', async () => {
     const pngBuf = Buffer.from(TINY_PNG_B64, 'base64');
+    // >256 KB incompressible-ish buffer triggers DecompressionStream writable backpressure deadlock if misused!
+    const largeBuf = Buffer.alloc(300 * 1024);
+    for (let i = 0; i < largeBuf.length; i++) largeBuf[i] = (i * 31 + (i >> 7) * 17) & 0xff;
     const zip = buildTestZip([
         { name: '立绘包/企业_原皮.png', data: pngBuf, method: 0 },
-        { name: '立绘包/企业_礼服.avif', data: Buffer.from('fake-avif-payload'), method: 8 },
+        { name: '立绘包/企业_礼服.avif', data: largeBuf, method: 8 },
         { name: '__MACOSX/._企业_原皮.png', data: pngBuf, method: 0 },
         { name: '立绘包/说明.txt', data: Buffer.from('readme'), method: 0 },
         { name: '立绘包/加密.png', data: pngBuf, method: 0, encrypted: true },
@@ -354,7 +357,7 @@ test('parseZipEntries：真实 STORE/DEFLATE 解压、中文名、跳过 __MACOS
     assert.equal(res.entries.length, 2);
     assert.equal(res.skipped.length, 2);
     assert.equal(Buffer.from(await res.entries[0].readBytes()).equals(pngBuf), true);
-    assert.equal(Buffer.from(await res.entries[1].readBytes()).toString('utf8'), 'fake-avif-payload');
+    assert.equal(Buffer.from(await res.entries[1].readBytes()).equals(largeBuf), true);
     assert.equal(res.entries[1].mimeType, 'image/avif');
 });
 
