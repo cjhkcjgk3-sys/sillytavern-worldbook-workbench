@@ -2,13 +2,27 @@ import { chat_completion_sources, createGenerationParameters, getChatCompletionM
 import { ToolManager } from '/scripts/tool-calling.js';
 import { createWorldInfoEntry } from '/scripts/world-info.js'; // SillyTavern 1.19.0 host API
 import { createDiagnostics } from './core/diagnostics.js';
+import { createEventBindings } from './core/event-bindings.js';
+import { createFloorBarService } from './core/floor-bar.js';
 import { createWorkbenchKernel } from './core/kernel.js';
 import { attachPopupResize } from './core/popup-shell.js';
+import { createSelectionMenuService } from './core/selection-menu.js';
 import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.9.4';
+const PLUGIN_VERSION = '0.10.2';
+// 0.9.5 UI：模块入口副标题，仅用于展示，不参与模块逻辑。
+const TAB_HINTS = {
+    worldbook_editor: '聊天改书',
+    role_card_batch: '名单与图库',
+    worldbook_switch: '冷却 · 注入明细',
+    worldbook_updater: '对照更新',
+    prose_review: '用词与收藏',
+    local_rewrite: '选区改写',
+    longform_reader: '目录与书签',
+    __modules__: '启停 · 诊断',
+};
 const INTERCEPTOR = 'worldbookWorkbench_interceptGeneration';
 const MODULES_TAB_ID = '__modules__';
 
@@ -18,9 +32,12 @@ let menuEntry;
 let openPopup;
 let kernel;
 let diagnostics;
+let selectionMenu;
+let floorBar;
 let activeTab = null;
 let savedPopupSize = null;
 const openPassiveDrawers = new Set();
+const tabScrollPositions = new Map();
 
 const ctx = () => SillyTavern.getContext();
 
@@ -79,6 +96,21 @@ function createKernelInstance() {
         createEntry: createWorldInfoEntry,
         getNames: () => ctx().getWorldInfoNames(),
     });
+    selectionMenu = createSelectionMenuService({ getContext: ctx });
+    floorBar = createFloorBarService({
+        getContext: ctx,
+        openModuleTab: (moduleId) => {
+            const states = kernel?.getModuleStates() || [];
+            if (states.some(s => s.id === moduleId && s.status === 'active')) {
+                if (openPopup) switchTab(moduleId);
+                else {
+                    activeTab = moduleId;
+                    void showWorkbench();
+                }
+            }
+        },
+    });
+
     const hostApis = {
         createWorldInfoEntry,
         getOpenAIApi: () => structuredClone({ ...oai_settings, stream_openai: false, n: 1 }),
@@ -89,19 +121,15 @@ function createKernelInstance() {
         invokeFunctionTool: (name, args) => ToolManager.invokeFunctionTool(name, args),
         fetchChatCompletions,
         storage: globalThis.localStorage,
+        selectionMenu,
+        floorBar,
     };
 
     diagnostics = createDiagnostics({ storage: globalThis.localStorage });
 
     const instance = createWorkbenchKernel({
         host: {
-            onEvent: (event, handler, options) => {
-                c.eventSource.on(event, handler);
-                if (options?.last && typeof c.eventSource.makeLast === 'function') {
-                    c.eventSource.makeLast(event, handler);
-                }
-            },
-            offEvent: (event, handler) => c.eventSource.removeListener(event, handler),
+            ...createEventBindings(c.eventSource),
             registerFunctionTool: tool => ctx().registerFunctionTool(tool),
             unregisterFunctionTool: name => ctx().unregisterFunctionTool(name),
             mountPanel: (id, elNode) => {
@@ -171,7 +199,7 @@ function createKernelInstance() {
         title: '世界书自动开关',
         tabLabel: '自动开关',
         kind: 'active',
-        description: '按回合自动冷却已注入条目、控制单回合绿灯触发上限，并支持按楼层时间线手动冻结。',
+        description: '按回合管理冷却、冻结和绿灯名额。查看每楼注入与跳过的条目和原因，预演下一轮并临时调整。',
         defaultEnabled: false,
         load: () => import('./modules/worldbook-switch/index.js'),
     });
@@ -216,6 +244,33 @@ function createKernelInstance() {
         load: () => import('./modules/message-stats/index.js'),
     });
 
+    instance.registerModule({
+        id: 'prose_review',
+        title: '正文审校与收藏',
+        tabLabel: '正文审校',
+        description: '拖选或长按标记个人阅读偏好、高频词提醒、疑似错字病句与佳句收藏；日常扫描完全本地运行，只计正文、不自动改字。',
+        defaultEnabled: false,
+        load: () => import('./modules/prose-review/index.js'),
+    });
+
+    instance.registerModule({
+        id: 'local_rewrite',
+        title: '局部改写与重抽',
+        tabLabel: '局部改写',
+        description: '从选区或审校列表发起局部重写、润色、扩写、重写到正文末尾及带要求重生成，支持编号校验、原文备份与刷新后撤销。',
+        defaultEnabled: false,
+        load: () => import('./modules/local-rewrite/index.js'),
+    });
+
+    instance.registerModule({
+        id: 'longform_reader',
+        title: '长文阅读与书签',
+        tabLabel: '长文阅读',
+        description: '跨预设独立非正文折叠（纯显示层不改原文）、楼内目录、跨备选书签与阅读进度记忆，以及可取消的跨楼多维用词统计。',
+        defaultEnabled: false,
+        load: () => import('./modules/longform-reader/index.js'),
+    });
+
     return instance;
 }
 
@@ -234,9 +289,16 @@ function resolveActiveTab(states) {
 }
 
 function switchTab(nextTab) {
+    const bodyNode = root?.querySelector('[data-workbench-body]');
+    if (bodyNode && activeTab) {
+        tabScrollPositions.set(activeTab, bodyNode.scrollTop);
+    }
     activeTab = nextTab;
     diagnostics?.recordTabView(nextTab);
     renderKernelUI();
+    if (bodyNode) {
+        bodyNode.scrollTop = tabScrollPositions.get(nextTab) ?? 0;
+    }
     if (openPopup && nextTab !== MODULES_TAB_ID) {
         const matched = kernel?.getActiveInstances().find(item => item.id === nextTab);
         try { matched?.instance?.onPopupOpen?.(); } catch (err) { console.error('[工作台]', err); }
@@ -352,9 +414,15 @@ function renderKernelUI() {
 
     const summary = root.querySelector('[data-module-summary]');
     if (summary) {
-        summary.textContent = passiveActiveCount > 0
-            ? `${activeStates.length}/${states.length} 已启用（含 ${passiveActiveCount} 被动）`
-            : `${activeStates.length}/${states.length} 已启用`;
+        summary.textContent = `${activeStates.length}/${states.length}`;
+        summary.title = `已启用 ${activeTabStates.length} 个主动工具、${passiveActiveCount} 个被动增强`;
+    }
+
+    const manageHead = root.querySelector('[data-manage-head]');
+    if (manageHead) {
+        const isManage = currentTab === MODULES_TAB_ID;
+        manageHead.dataset.active = String(isManage);
+        manageHead.setAttribute('aria-selected', String(isManage));
     }
 
     const tabsNode = root.querySelector('[data-workbench-tabs]');
@@ -364,16 +432,24 @@ function renderKernelUI() {
             ...activeTabStates.map(s => ({ id: s.id, label: s.tabLabel || s.title })),
             { id: MODULES_TAB_ID, label: '模块管理' },
         ];
+        tabsNode.dataset.moduleCount = String(activeTabStates.length);
+        let activeBtn = null;
         for (const tab of tabs) {
-            const btn = el('button', tab.label, 'wbw-tab');
+            const btn = el('button', undefined, 'wbw-tab');
+            btn.append(el('b', tab.label, 'wbw-tab-label'));
+            if (TAB_HINTS[tab.id]) btn.append(el('small', TAB_HINTS[tab.id], 'wbw-tab-hint'));
             btn.type = 'button';
             btn.setAttribute('role', 'tab');
             btn.dataset.tabId = tab.id;
             const isActive = currentTab === tab.id;
             btn.dataset.active = String(isActive);
             btn.setAttribute('aria-selected', String(isActive));
+            if (isActive) activeBtn = btn;
             btn.addEventListener('click', () => switchTab(tab.id));
             tabsNode.append(btn);
+        }
+        if (activeBtn && openPopup?.dlg?.dataset?.wbwShort === 'true') {
+            activeBtn.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
         }
     }
 
@@ -552,10 +628,17 @@ function mount() {
     root.innerHTML = `<div class="wbw-header">
             <div class="wbw-title-row">
                 <h3 class="wbw-title">酒馆工作台</h3>
-                <span class="wbw-badge" data-tone="info" data-module-summary></span>
+                <div class="wbw-header-actions">
+                    <button type="button" class="wbw-tab wbw-manage-head" role="tab" data-tab-id="__modules__" data-manage-head>
+                        <b class="wbw-tab-label">模块管理</b>
+                        <span class="wbw-badge" data-tone="info" data-module-summary></span>
+                    </button>
+                    <button type="button" class="menu_button wbw-top-close" data-workbench-close>完成</button>
+                </div>
             </div>
-            <div class="wbw-tabs" role="tablist" aria-label="功能模块切换" data-workbench-tabs></div>
         </div>
+        <div class="wbw-shell">
+        <div class="wbw-tabs" role="tablist" aria-label="功能模块切换" data-workbench-tabs></div>
         <div class="wbw-body" data-workbench-body>
             <section class="wbw-module-manager" data-module-manager hidden>
                 <div data-module-list class="wbw-module-list"></div>
@@ -581,10 +664,17 @@ function mount() {
                 </details>
             </section>
             <div data-module-slots class="wbw-module-slots"></div>
+        </div>
         </div>`;
     hostStage.appendChild(root);
 
     const diagPanel = root.querySelector('[data-diagnostics-panel]');
+    root.querySelector('[data-manage-head]')?.addEventListener('click', () => switchTab(MODULES_TAB_ID));
+    root.querySelector('[data-workbench-close]')?.addEventListener('click', () => {
+        const okBtn = openPopup?.dlg?.querySelector('.popup-button-ok');
+        if (okBtn) okBtn.click();
+        else openPopup?.completeAffirmative?.();
+    });
     const diagStatus = root.querySelector('[data-diagnostics-status]');
     const diagPreview = root.querySelector('[data-diagnostics-preview]');
     diagPanel?.addEventListener('toggle', () => renderDiagnosticsUI());
@@ -657,8 +747,13 @@ export async function disable() {
     diagnostics = undefined;
     activeTab = null;
     openPassiveDrawers.clear();
+    tabScrollPositions.clear();
     if (globalThis[INTERCEPTOR]) delete globalThis[INTERCEPTOR];
     if (activeKernel) await activeKernel.stop();
+    selectionMenu?.destroy();
+    selectionMenu = undefined;
+    floorBar?.destroy();
+    floorBar = undefined;
     if (openPopup) void openPopup.completeCancelled();
     menuEntry?.remove();
     menuEntry = undefined;

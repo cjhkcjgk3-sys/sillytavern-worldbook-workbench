@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createEventBindings } from '../../core/event-bindings.js';
 import { createWorkbenchKernel } from '../../core/kernel.js';
 import {
     CHAT_META_KEY,
@@ -158,15 +159,20 @@ test('kernel 集成：kind=passive 默认关闭不加载，开启后在 WORLDINF
     const settings = { modules: {}, moduleData: {} };
     const kernel = createWorkbenchKernel({
         host: {
-            onEvent: (ev, fn, opts) => {
-                const list = listeners.get(ev) || [];
-                list.push({ fn, last: Boolean(opts?.last) });
-                listeners.set(ev, list);
-            },
-            offEvent: (ev, fn) => {
-                const list = listeners.get(ev) || [];
-                listeners.set(ev, list.filter(item => item.fn !== fn));
-            },
+            ...createEventBindings({
+                on(ev, fn) {
+                    const list = listeners.get(ev) || [];
+                    list.push(fn);
+                    listeners.set(ev, list);
+                },
+                removeListener(ev, fn) {
+                    listeners.set(ev, (listeners.get(ev) || []).filter(item => item !== fn));
+                },
+                makeLast(ev, fn) {
+                    this.removeListener(ev, fn);
+                    this.on(ev, fn);
+                },
+            }),
             registerFunctionTool: () => {},
             unregisterFunctionTool: () => {},
             getContext: () => ctx,
@@ -202,31 +208,29 @@ test('kernel 集成：kind=passive 默认关闭不加载，开启后在 WORLDINF
     assert.equal(stateBefore.kind, 'passive');
     assert.equal(stateBefore.status, 'disabled');
 
+    const originalScanHandlers = [...listeners.get('WORLDINFO_SCAN_DONE')];
     assert.equal(await kernel.setModuleEnabled('worldbook_match_guard', true), true);
 
     const eMaid = makeEntry('all', 1, '女仆', ['女仆']);
     const eHtG = makeEntry('all', 2, '[原神] 胡桃', ['胡桃']);
     const eHtN = makeEntry('all', 3, '[妮姬] 胡桃', ['胡桃']);
     const payload = { all: [eMaid, eHtG, eHtN] };
-    for (const h of listeners.get('WORLDINFO_ENTRIES_LOADED') || []) h.fn(payload);
+    for (const h of listeners.get('WORLDINFO_ENTRIES_LOADED') || []) h(payload);
 
     const accepted = new Map([
         ['all:1', eMaid],
         ['all:2', eHtG],
         ['all:3', eHtN],
     ]);
-    // Emit normal listeners first, then `{ last: true }` listeners (matches SillyTavern EventSource order)
-    const scanHandlers = [...(listeners.get('WORLDINFO_SCAN_DONE') || [])].sort((a, b) => Number(a.last) - Number(b.last));
-    for (const h of scanHandlers) h.fn({ activated: { entries: accepted }, state: { next: 0, loopCount: 0 } });
+    // Dispatch in registration order, as the host does. Never sort in the test.
+    for (const h of listeners.get('WORLDINFO_SCAN_DONE')) h({ activated: { entries: accepted }, state: { next: 0, loopCount: 0 } });
 
     assert.deepEqual([...accepted.keys()], ['all:3'], 'only pinned [妮姬] 胡桃 should survive');
     assert.deepEqual(orderLog, ['cap:1'], 'guard must run before { last: true } green cap');
 
     await kernel.setModuleEnabled('worldbook_match_guard', false);
     assert.equal((listeners.get('WORLDINFO_ENTRIES_LOADED') || []).length, 0);
-    assert.equal(
-        (listeners.get('WORLDINFO_SCAN_DONE') || []).filter(h => !h.last).length,
-        0,
-        'passive guard listeners must be fully cleaned up on disable',
-    );
+    assert.deepEqual(listeners.get('WORLDINFO_SCAN_DONE'), originalScanHandlers);
+    await kernel.stop();
+    assert.equal(listeners.get('WORLDINFO_SCAN_DONE').length, 0);
 });

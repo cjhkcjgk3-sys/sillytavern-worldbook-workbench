@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { webcrypto } from 'node:crypto';
 import { createWorkbenchKernel } from './kernel.js';
-import { clampPopupSize } from './popup-shell.js';
+import { clampPopupSize, attachPopupResize } from './popup-shell.js';
 import { createWorldbookService } from './worldbook-service.js';
 import { runWorkTurn } from '../work-turn.js';
 
@@ -535,6 +535,88 @@ test('popup-shell clampPopupSize 在窄屏与极小 IME 视口下安全夹紧尺
     assert.deepEqual(clampPopupSize({ width: 900, height: 900 }, { width: 390, height: 844 }), { width: 374, height: 828 });
     assert.deepEqual(clampPopupSize({ width: 400, height: 600 }, { width: 320, height: 568 }), { width: 304, height: 552 });
     assert.deepEqual(clampPopupSize({ width: 100, height: 100 }, { width: 390, height: 180 }), { width: 280, height: 260 });
+});
+
+test('popup-shell attachPopupResize 在软键盘缩短视口后恢复原偏好高度且 destroy 完整卸载监听', () => {
+    const prevWin = { w: globalThis.innerWidth, h: globalThis.innerHeight, vv: globalThis.visualViewport, doc: globalThis.document };
+    const winListeners = new Map();
+    const vvListeners = new Map();
+    const origAdd = globalThis.addEventListener;
+    const origRem = globalThis.removeEventListener;
+    globalThis.innerWidth = 390;
+    globalThis.innerHeight = 844;
+    const vv = {
+        width: 390,
+        height: 844,
+        addEventListener: (k, fn) => vvListeners.set(k, fn),
+        removeEventListener: (k, fn) => { if (vvListeners.get(k) === fn) vvListeners.delete(k); },
+    };
+    globalThis.visualViewport = vv;
+    globalThis.addEventListener = (k, fn) => winListeners.set(k, fn);
+    globalThis.removeEventListener = (k, fn) => { if (winListeners.get(k) === fn) winListeners.delete(k); };
+    const makeNode = () => ({
+        className: '',
+        dataset: {},
+        children: [],
+        listeners: new Map(),
+        style: {
+            position: 'relative',
+            width: '',
+            height: '',
+            props: {},
+            setProperty(k, v) { this.props[k] = v; },
+            removeProperty(k) { delete this.props[k]; },
+        },
+        classList: { set: new Set(), add(...a) { a.forEach(x => this.set.add(x)); }, remove(...a) { a.forEach(x => this.set.delete(x)); } },
+        setAttribute() {},
+        append(...n) { this.children.push(...n); },
+        remove() {},
+        contains() { return false; },
+        querySelectorAll() { return []; },
+        addEventListener(k, fn) { this.listeners.set(k, fn); },
+        removeEventListener(k, fn) { if (this.listeners.get(k) === fn) this.listeners.delete(k); },
+    });
+    globalThis.document = {
+        activeElement: null,
+        createElement: () => makeNode(),
+        createElementNS: () => makeNode(),
+    };
+    try {
+        const dlg = makeNode();
+        const saved = [];
+        const ctl = attachPopupResize(dlg, {
+            initialSize: { width: 370, height: 760 },
+            onSizeChange: s => saved.push(s),
+        });
+        assert.equal(dlg.style.height, '760px');
+        assert.equal(dlg.dataset.wbwShort, 'false');
+
+        // 模拟软键盘弹出：visualViewport 高度缩至 360
+        vv.height = 360;
+        vvListeners.get('resize')();
+        assert.equal(dlg.style.height, '344px');
+        assert.equal(dlg.dataset.wbwShort, 'true');
+        assert.deepEqual(saved, [], '软键盘临时缩短视口不得覆盖用户保存的弹窗尺寸');
+
+        // 模拟软键盘收起：visualViewport 恢复 844，弹窗恢复 760px
+        vv.height = 844;
+        vvListeners.get('resize')();
+        assert.equal(dlg.style.height, '760px');
+        assert.equal(dlg.dataset.wbwShort, 'false');
+
+        ctl.destroy();
+        assert.equal(vvListeners.size, 0);
+        assert.equal(winListeners.size, 0);
+        assert.equal(dlg.listeners.size, 0);
+        assert.equal(dlg.dataset.wbwShort, undefined);
+    } finally {
+        globalThis.innerWidth = prevWin.w;
+        globalThis.innerHeight = prevWin.h;
+        globalThis.visualViewport = prevWin.vv;
+        globalThis.document = prevWin.doc;
+        globalThis.addEventListener = origAdd;
+        globalThis.removeEventListener = origRem;
+    }
 });
 
 test('dispatchInterceptor 在高优先级模块调用 abort(true) 后短路跳过后续低优先级拦截器', async () => {

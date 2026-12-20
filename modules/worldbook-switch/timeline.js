@@ -56,11 +56,72 @@ export function readStart(m) {
     if (!plain(s) || typeof s.id !== 'string' || !Number.isFinite(s.round)) return null;
     return { id: s.id, round: s.round, auto: cleanRules(s.auto, 'auto'), manual: cleanRules(s.manual, 'manual') };
 }
+function cleanReportItems(list) {
+    if (!Array.isArray(list)) return [];
+    return list
+        .filter(x => plain(x) && typeof x.w === 'string' && typeof x.u === 'string')
+        .map(x => {
+            const out = { w: x.w, u: x.u };
+            if (typeof x.t === 'string' && x.t) out.t = x.t.slice(0, 48);
+            if (Number.isFinite(x.rk)) out.rk = integer(x.rk);
+            if (Number.isFinite(x.uh)) out.uh = integer(x.uh);
+            if (Number.isFinite(x.ah)) out.ah = integer(x.ah);
+            if (Number.isFinite(x.min)) out.min = integer(x.min, 1);
+            if (Number.isFinite(x.lim)) out.lim = integer(x.lim, 1);
+            if (Number.isFinite(x.cd) && x.cd > 0) out.cd = integer(x.cd);
+            if (Number.isFinite(x.md) && x.md > 0) out.md = integer(x.md);
+            if (Number.isFinite(x.dl) && x.dl > 0) out.dl = integer(x.dl);
+            if (typeof x.rs === 'string' && x.rs) out.rs = x.rs.slice(0, 64);
+            if (Array.isArray(x.mk) && x.mk.length) out.mk = x.mk.slice(0, 4).map(k => String(k).slice(0, 32));
+            if (Array.isArray(x.hf) && x.hf.length) {
+                out.hf = x.hf.slice(0, 4).filter(plain).map(f => ({
+                    i: integer(f.i),
+                    u: Boolean(f.u),
+                    n: integer(f.n, 1),
+                }));
+            }
+            return out;
+        });
+}
+
+function cleanRoundReport(r) {
+    if (!plain(r)) return undefined;
+    return {
+        st: ['ok', 'tainted', 'no_scan_hook', 'unknown'].includes(r.st) ? r.st : 'ok',
+        capOn: Boolean(r.capOn),
+        lim: Number.isFinite(r.lim) ? integer(r.lim, 1) : undefined,
+        min: Number.isFinite(r.min) ? integer(r.min, 1) : undefined,
+        ok: cleanReportItems(r.ok),
+        unc: cleanReportItems(r.unc),
+        cs: cleanReportItems(r.cs),
+        ab: cleanReportItems(r.ab),
+        pf: cleanReportItems(r.pf),
+    };
+}
+
+function mergeReportItems(a = [], b = []) {
+    const map = new Map();
+    for (const item of [...a, ...b]) {
+        const k = JSON.stringify([item.w, item.u]);
+        map.set(k, { ...(map.get(k) || {}), ...item });
+    }
+    return [...map.values()];
+}
+
 export function readDelta(m) {
     const d = m?.extra?.[KEY]?.d;
     if (!plain(d) || typeof d.anchor !== 'string' || !Number.isFinite(d.round) || !Array.isArray(d.inj)) return null;
     const cap = Array.isArray(d.cap) ? { cap: d.cap.filter(x => Array.isArray(x) && x.length === 2).map(([w,u]) => [String(w),String(u)]) } : {};
-    return { ...cap, anchor: d.anchor, round: d.round, inj: d.inj.filter(x => Array.isArray(x) && x.length === 2).map(([w, u]) => [String(w), String(u)]), delay: integer(d.delay), cooldown: integer(d.cooldown, 1) };
+    const r = cleanRoundReport(d.r);
+    return {
+        ...cap,
+        ...(r ? { r } : {}),
+        anchor: d.anchor,
+        round: d.round,
+        inj: d.inj.filter(x => Array.isArray(x) && x.length === 2).map(([w, u]) => [String(w), String(u)]),
+        delay: integer(d.delay),
+        cooldown: integer(d.cooldown, 1),
+    };
 }
 const emptyState = () => ({ clock: 0, auto: {}, manual: {} });
 
@@ -142,7 +203,35 @@ export function writeDelta(m, d) {
         const seen = new Set(old.inj.map(x => JSON.stringify(x)));
         const capSeen = new Set((old.cap ?? []).map(x => JSON.stringify(x)));
         const cap = old.cap || d.cap ? { cap: [...(old.cap ?? []), ...(d.cap ?? []).filter(x => !capSeen.has(JSON.stringify(x)))] } : {};
-        d = { ...old, ...d, ...cap, delay: old.delay, cooldown: old.cooldown, inj: [...old.inj, ...d.inj.filter(x => !seen.has(JSON.stringify(x)))] };
+        let mergedR;
+        if (old.r || d.r) {
+            const or = old.r ?? { st: 'ok', capOn: false, ok: [], unc: [], cs: [], ab: [], pf: [] };
+            const nr = cleanRoundReport(d.r) ?? { st: 'ok', capOn: false, ok: [], unc: [], cs: [], ab: [], pf: [] };
+            const ok = mergeReportItems(or.ok, nr.ok);
+            const okKeys = new Set(ok.map(x => JSON.stringify([x.w, x.u])));
+            mergedR = {
+                st: nr.st === 'tainted' || or.st === 'tainted' ? 'tainted' : (nr.st || or.st),
+                capOn: Boolean(or.capOn || nr.capOn),
+                lim: nr.lim ?? or.lim,
+                min: nr.min ?? or.min,
+                ok,
+                unc: mergeReportItems(or.unc, nr.unc).filter(x => !okKeys.has(JSON.stringify([x.w, x.u]))),
+                cs: mergeReportItems(or.cs, nr.cs).filter(x => !okKeys.has(JSON.stringify([x.w, x.u]))),
+                ab: mergeReportItems(or.ab, nr.ab).filter(x => !okKeys.has(JSON.stringify([x.w, x.u]))),
+                pf: mergeReportItems(or.pf, nr.pf),
+            };
+        }
+        d = {
+            ...old,
+            ...d,
+            ...cap,
+            ...(mergedR ? { r: mergedR } : {}),
+            delay: old.delay,
+            cooldown: old.cooldown,
+            inj: [...old.inj, ...d.inj.filter(x => !seen.has(JSON.stringify(x)))],
+        };
+    } else if (d.r) {
+        d = { ...d, r: cleanRoundReport(d.r) };
     }
     writeWsm(m, { d });
 }
