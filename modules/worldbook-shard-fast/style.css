@@ -57,10 +57,12 @@
 }
 
 .wbw-sf-row-btn {
-    margin-left: 6px;
-    padding: 2px 8px;
-    font-size: 0.82em;
+    margin-left: 4px;
+    padding: 2px 7px;
+    font-size: 0.8em;
     white-space: nowrap;
+    flex: 0 0 auto;
+    width: auto;
 }
 
 .wbw-sf-overlay {

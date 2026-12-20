@@ -318,7 +318,8 @@ export async function mount(modCtx) {
     async function readSelectedEditorBook() {
         if (!hasDom) return null;
         const select = document.querySelector('#world_editor_select');
-        const name = select?.options?.[select.selectedIndex]?.text?.trim() || '';
+        if (!select || !select.value) return null;
+        const name = select.options?.[select.selectedIndex]?.text?.trim() || '';
         if (!name) return null;
         if (activeEditorBookName === name && activeEditorBookData) {
             return { name, data: activeEditorBookData, bookId: activeEditorBookId };
@@ -606,13 +607,17 @@ export async function mount(modCtx) {
             return;
         }
         const entries = activeEditorBookData.entries || {};
+        const byUid = new Map();
+        for (const e of Object.values(entries)) {
+            if (e && typeof e === 'object') byUid.set(String(e.uid), e);
+        }
         for (const row of listEl.querySelectorAll('.world_entry[uid]')) {
             if (row.querySelector('.wbw-sf-row-btn')) continue;
             const uid = row.getAttribute('uid');
-            const entry = entries[uid];
+            const entry = entries[uid] ?? byUid.get(String(uid));
             const ptr = parseShardPointer(entry);
             if (!ptr) continue;
-            const anchor = row.querySelector('.inline-drawer-header') || row.querySelector('.world_entry_form_control') || row;
+            const anchor = row.querySelector('.WIEntryTitleAndStatus') || row.querySelector('.inline-drawer-header') || row;
             const btn = el('button', 'menu_button wbw-sf-row-btn', '✎ 分片正文');
             btn.type = 'button';
             btn.title = '仅加载/保存此单条分片正文，带滚动快照回滚';
