@@ -1,0 +1,135 @@
+.wbw-cot-panel,
+.wbw-cot-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.wbw-cot-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    align-items: end;
+}
+
+.wbw-cot-native-chk {
+    padding-bottom: 6px;
+}
+
+.wbw-cot-unknown {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: rgba(150, 181, 177, 0.14);
+}
+
+.wbw-cot-unknown .menu_button {
+    width: auto;
+    min-height: 28px;
+    padding: 2px 8px;
+    margin: 0;
+    font-size: 0.85em;
+}
+
+.wbw-cot-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 44dvh;
+    overflow-y: auto;
+    padding: 4px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.14);
+}
+
+.wbw-cot-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 9px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.04);
+}
+
+.wbw-cot-keep {
+    color: #8ce095;
+    overflow-wrap: anywhere;
+}
+
+.wbw-cot-warn-text {
+    color: #f0bc68;
+}
+
+.wbw-cot-warn {
+    padding: 6px 10px;
+    border-left: 3px solid #f0bc68;
+    background: rgba(226, 170, 79, 0.14);
+    border-radius: 0 6px 6px 0;
+    font-size: 0.88em;
+}
+
+.wbw-cot-danger {
+    border-color: rgba(229, 115, 115, 0.72) !important;
+    background: rgba(229, 115, 115, 0.2) !important;
+    color: #ffb0b0 !important;
+}
+
+.wbw-cot-details summary {
+    cursor: pointer;
+    font-size: 0.85em;
+    opacity: 0.82;
+}
+
+dialog.wbw-cot-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    width: 100dvw;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    border: none;
+    margin: 0;
+    padding: 12px;
+    background: rgba(10, 10, 14, 0.58);
+    overflow-y: auto;
+    box-sizing: border-box;
+}
+
+dialog.wbw-cot-modal-backdrop:not([open]) {
+    display: none !important;
+}
+
+.wbw-cot-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 9998;
+    background: rgba(10, 10, 14, 0.58);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 12px;
+}
+
+.wbw-cot-modal {
+    margin: auto;
+    width: min(480px, calc(100dvw - 20px));
+    background: var(--SmartThemeBlurTintColor, #1c1c22);
+    color: var(--SmartThemeBodyColor, #e8e8e8);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(180, 180, 180, 0.35));
+    border-radius: 10px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+    box-sizing: border-box;
+}
+
+@media (max-width: 520px) {
+    .wbw-cot-grid-2 {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

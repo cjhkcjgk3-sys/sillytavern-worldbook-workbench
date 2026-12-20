@@ -11,7 +11,7 @@ import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.10.8';
+const PLUGIN_VERSION = '0.10.9';
 // 0.9.5 UI：模块入口副标题，仅用于展示，不参与模块逻辑。
 const TAB_HINTS = {
     worldbook_editor: '聊天改书',
@@ -252,6 +252,16 @@ function createKernelInstance() {
         description: '根据出场角色临时附带一次多皮肤立绘（支持全形象视觉参考、ZIP/多选批量导入、零聊天污染与双存储后端），兼容 OpenAI 兼容、AI Studio 与 Vertex AI。',
         defaultEnabled: false,
         load: () => import('./modules/character-portraits/index.js'),
+    });
+
+    instance.registerModule({
+        id: 'cot_cleaner',
+        title: '思维链批量清理',
+        tabLabel: '思维链清理',
+        kind: 'passive',
+        description: '仅扫描并批量清理当前聊天中 AI 回复最开头的成对 XML 思维链标签（默认只读预览、5 条防误删红线、导出备份与一键撤销，绝不扫正文中间或末尾）。',
+        defaultEnabled: false,
+        load: () => import('./modules/cot-cleaner/index.js'),
     });
 
     instance.registerModule({
