@@ -437,6 +437,7 @@ export function createWorkbenchKernel({ host, getSettings, saveSettings, onState
             id: entry.descriptor.id,
             title: entry.descriptor.title,
             tabLabel: entry.descriptor.tabLabel || entry.descriptor.title,
+            kind: entry.descriptor.kind === 'passive' ? 'passive' : 'active',
             description: entry.descriptor.description || '',
             enabled: entry.enabled,
             status: entry.status,

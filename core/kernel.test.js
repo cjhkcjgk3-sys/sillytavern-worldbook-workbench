@@ -589,3 +589,17 @@ test('dispatchInterceptor 在高优先级模块调用 abort(true) 后短路跳�
     assert.deepEqual(executed, ['first']);
     assert.deepEqual(abortCalls, [true]);
 });
+
+test('getModuleStates 区分 active 与 passive 模块类型（默认 active）', () => {
+    const mock = createMockHost();
+    const kernel = createWorkbenchKernel({
+        host: mock.host,
+        getSettings: mock.getSettings,
+        saveSettings: () => {},
+    });
+    kernel.registerModule({ id: 'act', title: '主动模块', load: async () => ({}) });
+    kernel.registerModule({ id: 'pas', title: '被动模块', kind: 'passive', load: async () => ({}) });
+    const byId = Object.fromEntries(kernel.getModuleStates().map(s => [s.id, s]));
+    assert.equal(byId.act.kind, 'active');
+    assert.equal(byId.pas.kind, 'passive');
+});

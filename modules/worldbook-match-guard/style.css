@@ -1,0 +1,107 @@
+#worldbook-workbench .wbw-mg-panel .wbw-mg-pins-wrap,
+#worldbook-workbench .wbw-mg-panel .wbw-mg-log-wrap,
+#worldbook-workbench .wbw-mg-panel .wbw-mg-adv-body,
+#worldbook-workbench .wbw-mg-panel .wbw-mg-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    min-width: 0;
+}
+
+#worldbook-workbench .wbw-mg-chips,
+#worldbook-workbench .wbw-mg-works,
+#worldbook-workbench .wbw-mg-log-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    min-width: 0;
+}
+
+#worldbook-workbench .wbw-mg-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.15rem 0.45rem;
+    border: 1px solid var(--wbw-accent);
+    border-radius: 999px;
+    background: var(--wbw-accent-bg);
+    font-size: 0.84em;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+
+#worldbook-workbench .wbw-mg-chip-btn {
+    border: 0;
+    background: transparent;
+    color: var(--wbw-text);
+    cursor: pointer;
+    padding: 0 0.15rem;
+    font-size: 1em;
+    line-height: 1;
+}
+
+#worldbook-workbench .wbw-mg-log {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    min-width: 0;
+}
+
+#worldbook-workbench .wbw-mg-log-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.35rem 0.45rem;
+    border: 1px solid var(--wbw-border);
+    border-radius: var(--wbw-radius-sm);
+    background: var(--wbw-surface);
+    overflow-wrap: anywhere;
+}
+
+#worldbook-workbench .wbw-mg-mini-btn {
+    width: auto;
+    min-height: 28px;
+    padding: 0.15rem 0.5rem;
+    font-size: 0.82em;
+    white-space: nowrap;
+}
+
+#worldbook-workbench .wbw-mg-work-chip {
+    padding: 0.12rem 0.4rem;
+    border: 1px solid var(--wbw-border);
+    border-radius: var(--wbw-radius-sm);
+    background: var(--wbw-surface);
+    font-size: 0.85em;
+}
+
+#worldbook-workbench .wbw-mg-adv {
+    border-top: 1px dashed var(--wbw-border);
+    padding-top: 0.35rem;
+}
+
+#worldbook-workbench .wbw-mg-adv > summary {
+    cursor: pointer;
+    font-size: 0.86em;
+    font-weight: 600;
+    color: var(--wbw-muted);
+    min-height: 26px;
+}
+
+#worldbook-workbench .wbw-mg-adv-body {
+    margin-top: 0.4rem;
+}
+
+#worldbook-workbench .wbw-mg-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    font-size: 0.85em;
+    min-width: 0;
+}
+
+#worldbook-workbench .wbw-mg-field textarea {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    resize: vertical;
+}

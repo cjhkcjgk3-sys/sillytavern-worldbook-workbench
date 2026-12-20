@@ -20,6 +20,7 @@ let kernel;
 let diagnostics;
 let activeTab = null;
 let savedPopupSize = null;
+const openPassiveDrawers = new Set();
 
 const ctx = () => SillyTavern.getContext();
 
@@ -103,7 +104,13 @@ function createKernelInstance() {
             offEvent: (event, handler) => c.eventSource.removeListener(event, handler),
             registerFunctionTool: tool => ctx().registerFunctionTool(tool),
             unregisterFunctionTool: name => ctx().unregisterFunctionTool(name),
-            mountPanel: (_id, elNode) => {
+            mountPanel: (id, elNode) => {
+                const modState = kernel?.getModuleStates?.().find(s => s.id === id);
+                if (modState?.kind === 'passive') {
+                    // Passive modules render inside their collapsible drawer in 模块管理.
+                    renderKernelUI();
+                    return;
+                }
                 const slots = root?.querySelector('[data-module-slots]');
                 if (slots && elNode && elNode.parentElement !== slots) slots.append(elNode);
             },
@@ -143,6 +150,7 @@ function createKernelInstance() {
         id: 'worldbook_editor',
         title: '世界书协作编辑',
         tabLabel: '世界书编辑',
+        kind: 'active',
         description: '搜索、读取、修改或新建世界书条目，支持两楼工作模式、审批确认与撤销。',
         defaultEnabled: true,
         load: () => import('./modules/worldbook-editor/index.js'),
@@ -152,6 +160,7 @@ function createKernelInstance() {
         id: 'role_card_batch',
         title: '角色卡批量生成',
         tabLabel: '角色卡批量',
+        kind: 'active',
         description: '按名单同楼层逐条写卡、已完成名录去重、暂移队列与作品图片库匹配。',
         defaultEnabled: false,
         load: () => import('./modules/role-card-batch/index.js'),
@@ -161,6 +170,7 @@ function createKernelInstance() {
         id: 'worldbook_switch',
         title: '世界书自动开关',
         tabLabel: '自动开关',
+        kind: 'active',
         description: '按回合自动冷却已注入条目、控制单回合绿灯触发上限，并支持按楼层时间线手动冻结。',
         defaultEnabled: false,
         load: () => import('./modules/worldbook-switch/index.js'),
@@ -170,15 +180,27 @@ function createKernelInstance() {
         id: 'worldbook_updater',
         title: '世界书更新器',
         tabLabel: '世界书更新',
+        kind: 'active',
         description: '母本与目标书左右对照配对、按名单更新、批量查重合并/删除与条目设置同步。',
         defaultEnabled: false,
         load: () => import('./modules/worldbook-updater/index.js'),
     });
 
     instance.registerModule({
+        id: 'worldbook_match_guard',
+        title: '中文全词与同名防撞',
+        tabLabel: '全词防撞',
+        kind: 'passive',
+        description: '后台被动守护：中文关键词全词边界校验（防「女仆」误触「女仆长」/「米娅」误触「阿米娅」）与合集 [作品名] 跨作品主名自动消歧。',
+        defaultEnabled: false,
+        load: () => import('./modules/worldbook-match-guard/index.js'),
+    });
+
+    instance.registerModule({
         id: 'stream_buffer',
         title: '流式防断流',
         tabLabel: '防断流',
+        kind: 'passive',
         description: '通过酒馆服务端内存缓冲流式回复，防止弱网波动或页面暂停断流，普通聊天与角色卡批量通用。',
         defaultEnabled: false,
         load: () => import('./modules/stream-buffer/index.js'),
@@ -188,6 +210,7 @@ function createKernelInstance() {
         id: 'message_stats',
         title: '消息统计增强',
         tabLabel: '消息统计',
+        kind: 'passive',
         description: '正文与思维链独立计数，流式生成及编辑时实时更新，直接增强楼层原有统计区域。',
         defaultEnabled: false,
         load: () => import('./modules/message-stats/index.js'),
@@ -204,10 +227,10 @@ function moduleBadgeMeta(state) {
 }
 
 function resolveActiveTab(states) {
-    const activeIds = states.filter(s => s.status === 'active').map(s => s.id);
+    const activeTabIds = states.filter(s => s.status === 'active' && s.kind !== 'passive').map(s => s.id);
     if (activeTab === MODULES_TAB_ID) return MODULES_TAB_ID;
-    if (activeTab && activeIds.includes(activeTab)) return activeTab;
-    return activeIds[0] ?? MODULES_TAB_ID;
+    if (activeTab && activeTabIds.includes(activeTab)) return activeTab;
+    return activeTabIds[0] ?? MODULES_TAB_ID;
 }
 
 function switchTab(nextTab) {
@@ -320,19 +343,25 @@ function renderKernelUI() {
     if (!root || !kernel) return;
     const states = kernel.getModuleStates();
     const activeStates = states.filter(s => s.status === 'active');
+    const activeTabStates = activeStates.filter(s => s.kind !== 'passive');
+    const passiveActiveCount = activeStates.filter(s => s.kind === 'passive').length;
     const currentTab = resolveActiveTab(states);
-    if (activeTab && activeTab !== MODULES_TAB_ID && !activeStates.some(s => s.id === activeTab)) {
+    if (activeTab && activeTab !== MODULES_TAB_ID && !activeTabStates.some(s => s.id === activeTab)) {
         activeTab = null;
     }
 
     const summary = root.querySelector('[data-module-summary]');
-    if (summary) summary.textContent = `${activeStates.length}/${states.length} 已启用`;
+    if (summary) {
+        summary.textContent = passiveActiveCount > 0
+            ? `${activeStates.length}/${states.length} 已启用（含 ${passiveActiveCount} 被动）`
+            : `${activeStates.length}/${states.length} 已启用`;
+    }
 
     const tabsNode = root.querySelector('[data-workbench-tabs]');
     if (tabsNode) {
         tabsNode.replaceChildren();
         const tabs = [
-            ...activeStates.map(s => ({ id: s.id, label: s.tabLabel || s.title })),
+            ...activeTabStates.map(s => ({ id: s.id, label: s.tabLabel || s.title })),
             { id: MODULES_TAB_ID, label: '模块管理' },
         ];
         for (const tab of tabs) {
@@ -351,38 +380,62 @@ function renderKernelUI() {
     const managerSection = root.querySelector('[data-module-manager]');
     if (managerSection) managerSection.hidden = currentTab !== MODULES_TAB_ID;
 
-    const listNode = root.querySelector('[data-module-list]');
-    if (listNode) {
-        listNode.replaceChildren();
-        for (const mod of states) {
-            const row = el('div', undefined, 'wbw-card wbw-module-row');
-            const head = el('div', undefined, 'wbw-module-row-head');
-            const label = el('label', undefined, 'checkbox_label');
-            const checkbox = document.createElement('input');
-            checkbox.type = 'checkbox';
-            checkbox.dataset.moduleToggle = mod.id;
-            checkbox.checked = mod.enabled;
-            checkbox.disabled = mod.status === 'loading';
-            checkbox.addEventListener('change', async () => {
-                checkbox.disabled = true;
-                try {
-                    await kernel.setModuleEnabled(mod.id, checkbox.checked);
-                } finally {
-                    checkbox.disabled = false;
-                }
-            });
-            label.append(checkbox, el('span', mod.title));
+    const activeInstanceMap = new Map(kernel.getActiveInstances().map(item => [item.id, item.instance]));
 
-            const badgeInfo = moduleBadgeMeta(mod);
-            const badge = el('span', badgeInfo.text, 'wbw-badge');
-            badge.dataset.tone = badgeInfo.tone;
-            head.append(label, badge);
-            row.append(head);
-
-            if (mod.description) {
-                row.append(el('small', mod.description, 'wbw-muted-text'));
+    const buildModuleRow = (mod) => {
+        const isPassive = mod.kind === 'passive';
+        const row = el('div', undefined, 'wbw-card wbw-module-row');
+        const head = el('div', undefined, 'wbw-module-row-head');
+        const label = el('label', undefined, 'checkbox_label');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.dataset.moduleToggle = mod.id;
+        checkbox.checked = mod.enabled;
+        checkbox.disabled = mod.status === 'loading';
+        checkbox.addEventListener('change', async () => {
+            checkbox.disabled = true;
+            try {
+                await kernel.setModuleEnabled(mod.id, checkbox.checked);
+            } finally {
+                checkbox.disabled = false;
             }
-            if (mod.status === 'active') {
+        });
+        label.append(checkbox, el('span', mod.title));
+        if (isPassive) label.append(el('span', '被动', 'wbw-passive-tag'));
+
+        const badgeInfo = moduleBadgeMeta(mod);
+        const badge = el('span', badgeInfo.text, 'wbw-badge');
+        badge.dataset.tone = badgeInfo.tone;
+        head.append(label, badge);
+        row.append(head);
+
+        if (mod.description) {
+            row.append(el('small', mod.description, 'wbw-muted-text'));
+        }
+
+        if (mod.status === 'active') {
+            if (isPassive) {
+                const inst = activeInstanceMap.get(mod.id);
+                if (inst?.element) {
+                    const drawer = el('details', undefined, 'wbw-passive-drawer');
+                    drawer.dataset.passiveDrawer = mod.id;
+                    drawer.open = openPassiveDrawers.has(mod.id);
+                    const sum = el('summary', '展开设置与状态');
+                    const body = el('div', undefined, 'wbw-passive-drawer-body');
+                    inst.element.hidden = false;
+                    body.append(inst.element);
+                    drawer.append(sum, body);
+                    drawer.addEventListener('toggle', () => {
+                        if (drawer.open) {
+                            openPassiveDrawers.add(mod.id);
+                            try { inst.onPopupOpen?.(); } catch (err) { console.error('[工作台]', err); }
+                        } else {
+                            openPassiveDrawers.delete(mod.id);
+                        }
+                    });
+                    row.append(drawer);
+                }
+            } else {
                 const actions = el('div', undefined, 'wbw-module-row-actions');
                 const openBtn = el('button', '进入工作区', 'menu_button');
                 openBtn.type = 'button';
@@ -391,18 +444,43 @@ function renderKernelUI() {
                 actions.append(openBtn);
                 row.append(actions);
             }
-            listNode.append(row);
+        }
+        return row;
+    };
+
+    const listNode = root.querySelector('[data-module-list]');
+    if (listNode) {
+        // Detach live passive module elements before clearing so their listeners/state survive.
+        for (const s of states) {
+            if (s.kind !== 'passive') continue;
+            const instEl = activeInstanceMap.get(s.id)?.element;
+            if (instEl && listNode.contains(instEl)) instEl.remove();
+        }
+        listNode.replaceChildren();
+
+        const activeGroup = states.filter(s => s.kind !== 'passive');
+        const passiveGroup = states.filter(s => s.kind === 'passive');
+
+        if (activeGroup.length) {
+            listNode.append(el('div', '主动工具（启用后在顶部显示工作页签）', 'wbw-module-group-title'));
+            for (const mod of activeGroup) listNode.append(buildModuleRow(mod));
+        }
+        if (passiveGroup.length) {
+            listNode.append(el('div', '被动增强（后台静默护航，不占顶部页签）', 'wbw-module-group-title'));
+            for (const mod of passiveGroup) listNode.append(buildModuleRow(mod));
         }
     }
 
     const slotsNode = root.querySelector('[data-module-slots]');
     if (slotsNode) {
-        const activeItems = kernel.getActiveInstances().filter(item => item.instance?.element);
-        const activeElements = activeItems.map(item => item.instance.element);
+        const activeTabItems = activeTabStates
+            .map(s => ({ id: s.id, instance: activeInstanceMap.get(s.id) }))
+            .filter(item => item.instance?.element);
+        const activeElements = activeTabItems.map(item => item.instance.element);
         for (const child of [...slotsNode.children]) {
             if (!activeElements.includes(child)) child.remove();
         }
-        for (const item of activeItems) {
+        for (const item of activeTabItems) {
             const elNode = item.instance.element;
             if (elNode.parentElement !== slotsNode) {
                 slotsNode.append(elNode);
@@ -578,6 +656,7 @@ export async function disable() {
     kernel = undefined;
     diagnostics = undefined;
     activeTab = null;
+    openPassiveDrawers.clear();
     if (globalThis[INTERCEPTOR]) delete globalThis[INTERCEPTOR];
     if (activeKernel) await activeKernel.stop();
     if (openPopup) void openPopup.completeCancelled();
