@@ -11,7 +11,7 @@ import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.10.5';
+const PLUGIN_VERSION = '0.10.6';
 // 0.9.5 UI：模块入口副标题，仅用于展示，不参与模块逻辑。
 const TAB_HINTS = {
     worldbook_editor: '聊天改书',
@@ -249,7 +249,7 @@ function createKernelInstance() {
         title: '角色立绘临时挂载',
         tabLabel: '立绘挂载',
         kind: 'passive',
-        description: '根据出场角色临时附带一次多皮肤立绘（支持全身紧裁+眼部特写参考板、零聊天污染与双存储后端），兼容 OpenAI 兼容、AI Studio 与 Vertex AI。',
+        description: '根据出场角色临时附带一次多皮肤立绘（支持全形象视觉参考、ZIP/多选批量导入、零聊天污染与双存储后端），兼容 OpenAI 兼容、AI Studio 与 Vertex AI。',
         defaultEnabled: false,
         load: () => import('./modules/character-portraits/index.js'),
     });

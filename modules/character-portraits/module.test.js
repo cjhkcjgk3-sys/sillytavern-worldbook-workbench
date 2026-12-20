@@ -3,18 +3,24 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import zlib from 'node:zlib';
 import { createWorkbenchKernel } from '../../core/kernel.js';
 import { createPortraitsStoreController } from '../../server-plugins/wbw-portraits-store/index.mjs';
 import {
     computeBoardLayout,
     computeTightCropBox,
     createPortraitSessionTracker,
+    DEFAULT_PORTRAIT_HINT,
     DEFAULT_SETTINGS,
+    findCharacterForImport,
     hasWholeWordMatch,
     injectEphemeralPortraits,
     matchCharactersInText,
     normalizeSettings,
+    parsePortraitFilename,
+    stripCommonRootFolder,
 } from './core.js';
+import { parseZipEntries } from './zip-reader.js';
 
 // Minimal valid 1x1 PNG bytes (magic bytes + IHDR/IDAT/IEND)
 const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -288,4 +294,122 @@ test('kernel 生命周期：character_portraits 为被动增强默认关闭，�
 
     await kernel.setModuleEnabled('character_portraits', false);
     assert.equal(listeners.get('ccsr')?.size, 0);
+});
+
+function buildTestZip(items) {
+    const locals = [];
+    const centrals = [];
+    let offset = 0;
+    for (const it of items) {
+        const nameBuf = Buffer.from(it.name, 'utf8');
+        const raw = Buffer.isBuffer(it.data) ? it.data : Buffer.from(it.data);
+        const method = it.method ?? 0;
+        const comp = method === 8 ? zlib.deflateRawSync(raw) : raw;
+        const flags = (it.utf8 === false ? 0 : 0x0800) | (it.encrypted ? 0x0001 : 0);
+
+        const lh = Buffer.alloc(30);
+        lh.writeUInt32LE(0x04034b50, 0);
+        lh.writeUInt16LE(20, 4);
+        lh.writeUInt16LE(flags, 6);
+        lh.writeUInt16LE(method, 8);
+        lh.writeUInt32LE(comp.length, 18);
+        lh.writeUInt32LE(raw.length, 22);
+        lh.writeUInt16LE(nameBuf.length, 26);
+        locals.push(lh, nameBuf, comp);
+
+        const cd = Buffer.alloc(46);
+        cd.writeUInt32LE(0x02014b50, 0);
+        cd.writeUInt16LE(20, 4);
+        cd.writeUInt16LE(20, 6);
+        cd.writeUInt16LE(flags, 8);
+        cd.writeUInt16LE(method, 10);
+        cd.writeUInt32LE(comp.length, 20);
+        cd.writeUInt32LE(raw.length, 24);
+        cd.writeUInt16LE(nameBuf.length, 28);
+        cd.writeUInt32LE(offset, 42);
+        centrals.push(cd, nameBuf);
+
+        offset += lh.length + nameBuf.length + comp.length;
+    }
+    const cdBuf = Buffer.concat(centrals);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(items.length, 8);
+    eocd.writeUInt16LE(items.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...locals, cdBuf, eocd]);
+}
+
+test('parseZipEntries：真实 STORE/DEFLATE 解压、中文名、跳过 __MACOSX/非图/加密条目', async () => {
+    const pngBuf = Buffer.from(TINY_PNG_B64, 'base64');
+    const zip = buildTestZip([
+        { name: '立绘包/企业_原皮.png', data: pngBuf, method: 0 },
+        { name: '立绘包/企业_礼服.avif', data: Buffer.from('fake-avif-payload'), method: 8 },
+        { name: '__MACOSX/._企业_原皮.png', data: pngBuf, method: 0 },
+        { name: '立绘包/说明.txt', data: Buffer.from('readme'), method: 0 },
+        { name: '立绘包/加密.png', data: pngBuf, method: 0, encrypted: true },
+    ]);
+    const res = parseZipEntries(zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.byteLength));
+    assert.equal(res.entries.length, 2);
+    assert.equal(res.skipped.length, 2);
+    assert.equal(Buffer.from(await res.entries[0].readBytes()).equals(pngBuf), true);
+    assert.equal(Buffer.from(await res.entries[1].readBytes()).toString('utf8'), 'fake-avif-payload');
+    assert.equal(res.entries[1].mimeType, 'image/avif');
+});
+
+test('parsePortraitFilename / stripCommonRootFolder / findCharacterForImport / 全面视觉提示词', () => {
+    const stripped = stripCommonRootFolder(['立绘合集/企业_原皮.png', '立绘合集/碧蓝航线/企业_礼服.png']);
+    assert.deepEqual(stripped, ['企业_原皮.png', '碧蓝航线/企业_礼服.png']);
+
+    assert.deepEqual(parsePortraitFilename('企业.png'), { work: '', charName: '企业', skinLabel: '原皮', isDefaultHint: true });
+    assert.deepEqual(parsePortraitFilename('企业_礼服.png'), { work: '', charName: '企业', skinLabel: '礼服', isDefaultHint: false });
+    assert.deepEqual(parsePortraitFilename('企业-泳装.jpg'), { work: '', charName: '企业', skinLabel: '泳装', isDefaultHint: false });
+    assert.deepEqual(parsePortraitFilename('企业（婚纱）.webp'), { work: '', charName: '企业', skinLabel: '婚纱', isDefaultHint: false });
+    assert.deepEqual(parsePortraitFilename('企业_礼服_破损.png'), { work: '', charName: '企业', skinLabel: '礼服_破损', isDefaultHint: false });
+    assert.deepEqual(parsePortraitFilename('2B.png'), { work: '', charName: '2B', skinLabel: '原皮', isDefaultHint: true });
+    assert.deepEqual(parsePortraitFilename('碧蓝航线/企业_原皮.png'), { work: '碧蓝航线', charName: '企业', skinLabel: '原皮', isDefaultHint: true });
+    assert.deepEqual(parsePortraitFilename('[碧蓝航线] 企业_婚纱.png'), { work: '碧蓝航线', charName: '企业', skinLabel: '婚纱', isDefaultHint: false });
+    assert.deepEqual(
+        parsePortraitFilename('碧蓝航线/企业/礼服.png', { folderMode: 'character' }),
+        { work: '碧蓝航线', charName: '企业', skinLabel: '礼服', isDefaultHint: false },
+    );
+
+    const manifest = {
+        characters: {
+            c1: { id: 'c1', name: '企业', work: '', skins: {} },
+        },
+    };
+    assert.equal(findCharacterForImport(manifest, '企业', '碧蓝航线')?.id, 'c1');
+
+    // 视觉提示必须覆盖全部可见特征，而非只看眼睛
+    for (const kw of ['发型发色', '五官', '瞳色', '服饰', '配饰', '全部可见特征']) {
+        assert.equal(DEFAULT_PORTRAIT_HINT.includes(kw), true, `缺少视觉提示关键词：${kw}`);
+    }
+});
+
+test('wbw-portraits-store：归一化 image/jpg 与 image/x-png MIME 别名', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wbw-port-mime-'));
+    try {
+        const ctrl = createPortraitsStoreController({
+            resolveUserRoot: () => tmpRoot,
+        });
+        const req = { user: { profile: { handle: 'u' } } };
+        ctrl.upsertCharacter(req, { id: 'c_mime', name: '测试' });
+        const pngRes = ctrl.putSkin(req, 'c_mime', 's_png', {
+            label: 'PNG别名',
+            mimeType: 'image/x-png',
+            base64: TINY_PNG_B64,
+        });
+        assert.equal(pngRes.skin.mimeType, 'image/png');
+        const jpgBuf = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+        const jpgRes = ctrl.putSkin(req, 'c_mime', 's_jpg', {
+            label: 'JPG别名',
+            mimeType: 'image/jpg',
+            base64: jpgBuf.toString('base64'),
+        });
+        assert.equal(jpgRes.skin.mimeType, 'image/jpeg');
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
 });

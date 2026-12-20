@@ -219,7 +219,8 @@ export function createPortraitsStoreController({
             const sp = storePaths(req);
             const charId = sanitizeSegment(rawCharId);
             const skinId = sanitizeSegment(rawSkinId);
-            const mimeType = String(body.mimeType ?? '').trim().toLowerCase();
+            const rawMime = String(body.mimeType ?? '').trim().toLowerCase();
+            const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : (rawMime === 'image/x-png' ? 'image/png' : rawMime);
             const ext = MIME_EXT[mimeType];
             if (!ext) {
                 throw Object.assign(new Error(`不支持的图片格式：${mimeType || '未知'}`), { status: 400 });

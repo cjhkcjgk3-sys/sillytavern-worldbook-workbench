@@ -82,6 +82,110 @@ export function emptyManifest() {
     };
 }
 
+export const DEFAULT_PORTRAIT_HINT = '[以下立绘仅作本轮出场角色的整体视觉参考（包括发型发色、五官神态、瞳色细节、体型气质、服饰款式/配色/层叠结构及配饰鞋袜等全部可见特征）。请依据立绘准确还原角色整体形象并自然融入描写，不要在回复中提及“图片”或“参考板”。]';
+
+const DEFAULT_SKIN_LABEL_RE = /^(原皮|默认|立绘|初始|基础|base|default|normal)$/i;
+const WORK_PREFIX_RE = /^\[([^\]]+)\]\s*(.+)$/;
+
+/**
+ * Strip a single top-level wrapper folder shared by every path in a ZIP/folder batch
+ * (e.g., `立绘包/企业_原皮.png`, `立绘包/企业_礼服.png` -> `企业_原皮.png`, `企业_礼服.png`).
+ */
+export function stripCommonRootFolder(paths = []) {
+    const normalized = paths.map(p => String(p ?? '').replace(/\\/g, '/').replace(/^\/+/, ''));
+    const withDir = normalized.filter(p => p.includes('/'));
+    if (normalized.length < 2 || withDir.length !== normalized.length) return normalized;
+    const firstRoot = normalized[0].split('/')[0];
+    if (!firstRoot || normalized.some(p => !p.startsWith(`${firstRoot}/`))) return normalized;
+    return normalized.map(p => p.slice(firstRoot.length + 1));
+}
+
+/**
+ * Parse a portrait file path into `{ work, charName, skinLabel, isDefaultHint }`.
+ * Examples (`folderMode = 'work'`, default):
+ * - `企业.png` -> work '', charName '企业', skinLabel '原皮'
+ * - `企业_礼服.png` / `企业-礼服.png` / `企业 礼服.png` / `企业（礼服）.png` -> charName '企业', skinLabel '礼服'
+ * - `碧蓝航线/企业_泳装.png` -> work '碧蓝航线', charName '企业', skinLabel '泳装'
+ * - `[碧蓝航线] 企业_婚纱.png` -> work '碧蓝航线', charName '企业', skinLabel '婚纱'
+ * Examples (`folderMode = 'character'`):
+ * - `企业/礼服.png` -> work '', charName '企业', skinLabel '礼服'
+ * - `碧蓝航线/企业/礼服.png` -> work '碧蓝航线', charName '企业', skinLabel '礼服'
+ */
+export function parsePortraitFilename(rawPath, { folderMode = 'work' } = {}) {
+    const clean = String(rawPath ?? '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+    const parts = clean.split('/').filter(Boolean);
+    const filename = parts.pop() || clean;
+    const folders = parts;
+    const stemRaw = filename.replace(/\.[^.]+$/, '').trim();
+
+    let work = '';
+    let stem = stemRaw;
+    const workPrefix = stem.match(WORK_PREFIX_RE);
+    if (workPrefix) {
+        work = workPrefix[1].trim();
+        stem = workPrefix[2].trim();
+    }
+
+    let charName = stem;
+    let skinLabel = '原皮';
+
+    if (folderMode === 'character' && folders.length >= 1) {
+        charName = folders[folders.length - 1].trim();
+        if (!work && folders.length >= 2) {
+            work = folders[folders.length - 2].trim();
+        }
+        const cw = charName.match(WORK_PREFIX_RE);
+        if (cw) {
+            if (!work) work = cw[1].trim();
+            charName = cw[2].trim();
+        }
+        skinLabel = stem || '原皮';
+        // If user still named file `企业_礼服.png` inside `企业/`, strip duplicate leading charName
+        const dupPrefix = stem.match(/^(.+?)[_\-\s]+(.+)$/);
+        if (dupPrefix && dupPrefix[1].trim() === charName) {
+            skinLabel = dupPrefix[2].trim();
+        }
+    } else {
+        if (!work && folders.length >= 1) {
+            work = folders[folders.length - 1].trim();
+        }
+        const parenMatch = stem.match(/^(.+?)\s*[（(]([^()（）]+)[)）]\s*$/);
+        if (parenMatch) {
+            charName = parenMatch[1].trim();
+            skinLabel = parenMatch[2].trim();
+        } else {
+            const sepMatch = stem.match(/^(.+?)[_\-\s]+(.+)$/);
+            if (sepMatch) {
+                charName = sepMatch[1].trim();
+                skinLabel = sepMatch[2].trim();
+            } else {
+                charName = stem;
+                skinLabel = '原皮';
+            }
+        }
+    }
+
+    charName = charName || '未命名角色';
+    skinLabel = skinLabel || '原皮';
+    const isDefaultHint = DEFAULT_SKIN_LABEL_RE.test(skinLabel);
+    return { work, charName, skinLabel, isDefaultHint };
+}
+
+export function findCharacterForImport(manifest, charName, work = '') {
+    const targetName = String(charName ?? '').normalize('NFKC').trim().toLowerCase();
+    const targetWork = String(work ?? '').normalize('NFKC').trim().toLowerCase();
+    if (!targetName || !manifest?.characters) return null;
+    let fallback = null;
+    for (const ch of Object.values(manifest.characters)) {
+        const cName = String(ch.name ?? '').normalize('NFKC').trim().toLowerCase();
+        if (cName !== targetName) continue;
+        const cWork = String(ch.work ?? '').normalize('NFKC').trim().toLowerCase();
+        if (cWork === targetWork) return ch;
+        if (!targetWork || !cWork) fallback ??= ch;
+    }
+    return fallback;
+}
+
 export function normalizeManifest(raw) {
     if (!raw || typeof raw !== 'object') return emptyManifest();
     const characters = {};
@@ -483,7 +587,7 @@ export function injectEphemeralPortraits(generateData, attachments, {
     if (includePromptHint) {
         parts.push({
             type: 'text',
-            text: '[以下立绘仅作本轮出场角色外貌、服饰配色与眼瞳细节的视觉参考；请自然融入描写，不要在回复中提及“图片”或“参考板”。]',
+            text: DEFAULT_PORTRAIT_HINT,
         });
     }
     const labels = [];

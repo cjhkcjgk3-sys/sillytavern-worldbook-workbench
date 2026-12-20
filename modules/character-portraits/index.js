@@ -2,16 +2,20 @@ import {
     buildRecentScanText,
     createPortraitSessionTracker,
     emptyManifest,
+    findCharacterForImport,
     injectEphemeralPortraits,
     makeSafeId,
     normalizeSettings,
     parseAliasesInput,
+    parsePortraitFilename,
     resolveEffectiveSkinId,
     SETTINGS_STORAGE_KEY,
     SKIN_PREF_STORAGE_KEY,
+    stripCommonRootFolder,
 } from './core.js';
-import { loadImageElement, preprocessPortraitImage, readFileAsDataUrl } from './preprocess.js';
+import { decodeImageBlob, preprocessPortraitBlob, preprocessPortraitImage } from './preprocess.js';
 import { createPortraitStorage } from './storage.js';
+import { parseZipEntries } from './zip-reader.js';
 
 function el(tag, text, className) {
     const node = document.createElement(tag);
@@ -72,6 +76,7 @@ export async function mount(modCtx) {
     let lastPromptDryRun = false;
     let activeModal = null;
     let modalKeyHandler = null;
+    let modalDisposeFn = null;
     let initError = '';
     let disposed = false;
 
@@ -111,8 +116,237 @@ export async function mount(modCtx) {
             document.removeEventListener('keydown', modalKeyHandler, true);
             modalKeyHandler = null;
         }
+        try { modalDisposeFn?.(); } catch {}
+        modalDisposeFn = null;
         activeModal?.remove();
         activeModal = null;
+    }
+
+    function openBatchImportModal(rawItems, { sourceLabel = '批量文件', skipped = [] } = {}) {
+        if (!hasDom || !storage) return;
+        closeModal();
+
+        const overlay = el('div', undefined, 'wbw-cp-modal-backdrop');
+        const box = el('div', undefined, 'wbw-cp-modal wbw-cp-modal-wide');
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-label', '批量导入角色立绘');
+
+        const head = el('div', undefined, 'wbw-module-row-head');
+        const closeBtn = el('button', '×', 'menu_button');
+        closeBtn.type = 'button';
+        closeBtn.addEventListener('click', closeModal);
+        head.append(el('strong', `批量导入预览 · ${sourceLabel}（待处理 ${rawItems.length} 张）`), closeBtn);
+        box.append(head);
+
+        const modeRow = el('div', undefined, 'wbw-cp-grid-2');
+        const folderSel = document.createElement('select');
+        folderSel.className = 'text_pole';
+        folderSel.add(new Option('文件夹作为作品名（推荐：企业_原皮.png、企业_礼服.png）', 'work'));
+        folderSel.add(new Option('文件夹作为角色名（如：企业/原皮.png、企业/礼服.png）', 'character'));
+        const fLbl = el('label', '目录命名解析方式');
+        fLbl.append(folderSel);
+        const ruleHint = el(
+            'small',
+            '推荐命名：企业.png（原皮）、企业_礼服.png / 企业-泳装.png / 企业（婚纱）.png；同角色会合并到同一条目并兼容正文及 [作品名] 角色名 世界书条目。可直接在下方微调每行的作品/角色名/皮肤名。',
+            'wbw-muted-text',
+        );
+        modeRow.append(fLbl, ruleHint);
+        box.append(modeRow);
+
+        const strippedPaths = stripCommonRootFolder(rawItems.map(it => it.path));
+        const rows = rawItems.map((it, idx) => ({
+            ...it,
+            displayPath: strippedPaths[idx],
+            include: true,
+            work: '',
+            charName: '',
+            skinLabel: '',
+            isDefaultHint: false,
+        }));
+
+        function applyFolderMode() {
+            const mode = folderSel.value;
+            for (const r of rows) {
+                const parsed = parsePortraitFilename(r.displayPath, { folderMode: mode });
+                r.work = parsed.work;
+                r.charName = parsed.charName;
+                r.skinLabel = parsed.skinLabel;
+                r.isDefaultHint = parsed.isDefaultHint;
+            }
+        }
+        applyFolderMode();
+
+        if (skipped.length) {
+            box.append(el(
+                'small',
+                `已自动跳过 ${skipped.length} 个非图片/不支持条目（示例：${skipped.slice(0, 3).map(s => `${s.path}:${s.reason}`).join('；')}）`,
+                'wbw-muted-text',
+            ));
+        }
+
+        const listWrap = el('div', undefined, 'wbw-cp-batch-list');
+        const progressNode = el('div', '', 'wbw-status');
+        const errBox = el('div', '', 'wbw-cp-err');
+        errBox.hidden = true;
+        const startBtn = el('button', `开始批量导入（${rows.length} 张）`, 'menu_button');
+        startBtn.type = 'button';
+
+        function syncCount() {
+            const cnt = rows.filter(r => r.include).length;
+            startBtn.textContent = `开始批量导入（${cnt} 张）`;
+            startBtn.disabled = cnt === 0;
+        }
+
+        function renderRows() {
+            listWrap.replaceChildren();
+            const existingNames = new Set(Object.values(manifest.characters || {}).map(c => c.name.normalize('NFKC').trim().toLowerCase()));
+            const seenInBatch = new Set();
+            for (const r of rows) {
+                const rowEl = el('div', undefined, 'wbw-cp-batch-row');
+                const chk = document.createElement('input');
+                chk.type = 'checkbox';
+                chk.checked = r.include;
+                chk.addEventListener('change', () => {
+                    r.include = chk.checked;
+                    syncCount();
+                });
+
+                const fileTag = el('small', r.displayPath, 'wbw-cp-batch-path');
+                const wInp = document.createElement('input');
+                wInp.type = 'text';
+                wInp.className = 'text_pole';
+                wInp.placeholder = '作品（可选）';
+                wInp.value = r.work;
+                wInp.addEventListener('input', () => { r.work = wInp.value.trim(); });
+
+                const cInp = document.createElement('input');
+                cInp.type = 'text';
+                cInp.className = 'text_pole';
+                cInp.placeholder = '角色主名';
+                cInp.value = r.charName;
+                cInp.addEventListener('input', () => { r.charName = cInp.value.trim(); });
+
+                const sInp = document.createElement('input');
+                sInp.type = 'text';
+                sInp.className = 'text_pole';
+                sInp.placeholder = '皮肤名';
+                sInp.value = r.skinLabel;
+                sInp.addEventListener('input', () => { r.skinLabel = sInp.value.trim() || '原皮'; });
+
+                const key = r.charName.normalize('NFKC').trim().toLowerCase();
+                const isMerge = existingNames.has(key) || seenInBatch.has(key);
+                if (key) seenInBatch.add(key);
+                const badge = el('span', isMerge ? '归组皮肤' : '新建角色', 'wbw-badge');
+                badge.dataset.tone = isMerge ? 'info' : 'ok';
+
+                rowEl.append(chk, fileTag, wInp, cInp, sInp, badge);
+                listWrap.append(rowEl);
+            }
+            syncCount();
+        }
+
+        folderSel.addEventListener('change', () => {
+            applyFolderMode();
+            renderRows();
+        });
+        renderRows();
+
+        let importing = false;
+        let cancelRequested = false;
+        const cancelBtn = el('button', '取消', 'menu_button');
+        cancelBtn.type = 'button';
+        cancelBtn.addEventListener('click', () => {
+            if (importing) {
+                cancelRequested = true;
+                progressNode.textContent = '正在停止，等待当前图片完成…';
+            } else {
+                closeModal();
+            }
+        });
+
+        startBtn.addEventListener('click', async () => {
+            const todo = rows.filter(r => r.include);
+            if (!todo.length || importing) return;
+            importing = true;
+            cancelRequested = false;
+            startBtn.disabled = true;
+            folderSel.disabled = true;
+            errBox.hidden = true;
+
+            let okCount = 0;
+            const fails = [];
+            for (let i = 0; i < todo.length; i++) {
+                if (cancelRequested || disposed) break;
+                const r = todo[i];
+                progressNode.textContent = `正在处理 ${i + 1}/${todo.length}：${r.displayPath}…`;
+                try {
+                    const charName = r.charName.trim();
+                    if (!charName) throw new Error('角色主名为空');
+                    const skinLabel = r.skinLabel.trim() || '原皮';
+
+                    const blob = await r.readBlob();
+                    const processed = await preprocessPortraitBlob(blob, {
+                        fileName: r.displayPath,
+                        bgColor: settings.bgColor,
+                        maxLongSide: settings.maxLongSide,
+                        quality: settings.quality,
+                        trimAlpha: settings.trimAlpha,
+                    });
+
+                    let targetChar = findCharacterForImport(manifest, charName, r.work);
+                    if (!targetChar) {
+                        const resC = await storage.upsertCharacter({
+                            id: makeSafeId('char'),
+                            name: charName,
+                            aliases: [],
+                            work: r.work,
+                        });
+                        manifest = resC.manifest;
+                        targetChar = resC.character;
+                    }
+                    const skinId = makeSafeId('skin');
+                    const setDefault = r.isDefaultHint || !targetChar.defaultSkinId || Object.keys(targetChar.skins || {}).length === 0;
+                    const resS = await storage.putSkin(targetChar.id, skinId, {
+                        label: skinLabel,
+                        mimeType: processed.mimeType,
+                        base64: processed.base64,
+                        bytes: processed.bytes,
+                        width: processed.width,
+                        height: processed.height,
+                        hasFaceInset: false,
+                        setDefault,
+                    });
+                    manifest = resS.manifest;
+                    okCount += 1;
+                } catch (err) {
+                    fails.push(`${r.displayPath}：${err?.message || '未知错误'}`);
+                }
+            }
+
+            importing = false;
+            const summary = `批量导入完成：成功 ${okCount} 张${fails.length ? `，失败 ${fails.length} 张` : ''}${cancelRequested ? '（已中途取消）' : ''}。`;
+            setStatus(summary);
+            progressNode.textContent = summary;
+            renderPanel();
+            if (fails.length) {
+                errBox.textContent = `失败明细：\n${fails.slice(0, 12).join('\n')}${fails.length > 12 ? `\n…另有 ${fails.length - 12} 条` : ''}`;
+                errBox.hidden = false;
+                startBtn.disabled = true;
+                cancelBtn.textContent = '关闭';
+            } else {
+                closeModal();
+            }
+        });
+
+        const actions = el('div', undefined, 'wbw-actions');
+        actions.append(startBtn, cancelBtn);
+        box.append(listWrap, progressNode, errBox, actions);
+        overlay.append(box);
+        overlay.addEventListener('click', e => { if (e.target === overlay && !importing) closeModal(); });
+        modalKeyHandler = e => { if (e.key === 'Escape' && !importing) closeModal(); };
+        document.addEventListener('keydown', modalKeyHandler, true);
+        document.body.appendChild(overlay);
+        activeModal = overlay;
     }
 
     function openUploadSkinModal(charObj) {
@@ -144,12 +378,12 @@ export async function mount(modCtx) {
 
         const fileInp = document.createElement('input');
         fileInp.type = 'file';
-        fileInp.accept = 'image/png,image/jpeg,image/webp';
+        fileInp.accept = 'image/*';
         fileInp.className = 'text_pole';
 
         const cropHint = el(
             'small',
-            '选图后会自动裁掉透明空白、铺中性底色并生成预览。若想让模型看清眼瞳图案，直接在原图上拖框圈出脸/眼区域，会自动拼出「全身 + 特写」二合一参考板。',
+            '支持 PNG / JPG / JPEG / JFIF / WebP / AVIF / GIF / BMP 等浏览器可解码格式（自动裁掉透明空白并铺中性浅灰底，完整保留发型、五官、服饰与配饰细节）。如想额外放大某一处局部细节（可选），可在原图上拖框。',
             'wbw-muted-text',
         );
 
@@ -172,7 +406,7 @@ export async function mount(modCtx) {
         const previewMeta = el('small', '', 'wbw-muted-text');
         previewWrap.append(previewImg, previewMeta);
         stageWrap.append(
-            el('small', '① 在原图上拖动圈出面部/眼部特写（可选）：', 'wbw-muted-text'),
+            el('small', '① 可选：在原图上拖动圈出要额外放大的局部细节框（如面部、头饰或纹章）：', 'wbw-muted-text'),
             stage,
             clearBoxBtn,
             el('small', '② 实际发给模型的参考板预览：', 'wbw-muted-text'),
@@ -187,10 +421,17 @@ export async function mount(modCtx) {
         saveBtn.disabled = true;
 
         let loadedImg = null;
+        let currentObjectUrl = null;
         let insetNormRect = null;
         let processed = null;
         let dragStart = null;
         let reprocessSeq = 0;
+        modalDisposeFn = () => {
+            if (currentObjectUrl) {
+                URL.revokeObjectURL(currentObjectUrl);
+                currentObjectUrl = null;
+            }
+        };
 
         async function rebuildPreview() {
             if (!loadedImg) return;
@@ -207,7 +448,7 @@ export async function mount(modCtx) {
                 if (mySeq !== reprocessSeq) return;
                 processed = res;
                 previewImg.src = res.dataUrl;
-                previewMeta.textContent = `输出 ${res.width}×${res.height} · ${res.mimeType.replace('image/', '').toUpperCase()} · ${formatBytes(res.bytes)}${res.trimmed ? ' · 已裁空白' : ''}${res.hasFaceInset ? ' · 含眼部特写' : ''}（原图 ${res.originalW}×${res.originalH}）`;
+                previewMeta.textContent = `输出 ${res.width}×${res.height} · ${res.mimeType.replace('image/', '').toUpperCase()} · ${formatBytes(res.bytes)}${res.trimmed ? ' · 已裁空白' : ''}${res.hasFaceInset ? ' · 含局部特写' : ''}（原图 ${res.originalW}×${res.originalH}）`;
                 saveBtn.disabled = false;
             } catch (err) {
                 if (mySeq !== reprocessSeq) return;
@@ -278,9 +519,16 @@ export async function mount(modCtx) {
             if (!file) return;
             errNode.hidden = true;
             try {
-                const url = await readFileAsDataUrl(file);
-                loadedImg = await loadImageElement(url);
-                srcImg.src = url;
+                if (currentObjectUrl) {
+                    URL.revokeObjectURL(currentObjectUrl);
+                    currentObjectUrl = null;
+                }
+                const decoded = await decodeImageBlob(file, file.name);
+                loadedImg = decoded.source;
+                if (typeof URL?.createObjectURL === 'function') {
+                    currentObjectUrl = URL.createObjectURL(file);
+                    srcImg.src = currentObjectUrl;
+                }
                 insetNormRect = null;
                 syncBoxVisual();
                 stageWrap.hidden = false;
@@ -486,7 +734,7 @@ export async function mount(modCtx) {
 
         const detailSel = document.createElement('select');
         detailSel.className = 'text_pole';
-        detailSel.add(new Option('高清晰度（high，推荐看清眼瞳）', 'high'));
+        detailSel.add(new Option('高清晰度（high，完整还原发型/服饰/五官/配饰）', 'high'));
         detailSel.add(new Option('低清晰度（low，更省 Token）', 'low'));
         detailSel.value = settings.detailLevel;
         detailSel.addEventListener('change', () => updateSettings({ detailLevel: detailSel.value }));
@@ -581,6 +829,66 @@ export async function mount(modCtx) {
         });
         addCard.append(addGrid, addBtn);
         panel.append(addCard);
+
+        // Batch upload card (ZIP archive or multi-file images)
+        const batchCard = el('div', undefined, 'wbw-card wbw-cp-card');
+        batchCard.append(
+            el('strong', '批量上传立绘（ZIP 压缩包 / 多选图片）'),
+            el('small', '支持直接上传包含多张图片的 .zip 压缩包或一次多选多张图片（PNG/JPG/JPEG/JFIF/WebP/AVIF/GIF/BMP）。推荐统一按角色名命名（如 企业.png、企业_礼服.png、企业-泳装.png），会自动归组到同一角色并预览核对后导入。', 'wbw-muted-text'),
+        );
+        const batchActions = el('div', undefined, 'wbw-actions');
+
+        const zipInp = document.createElement('input');
+        zipInp.type = 'file';
+        zipInp.accept = '.zip,application/zip,application/x-zip-compressed';
+        zipInp.hidden = true;
+        zipInp.addEventListener('change', async () => {
+            const file = zipInp.files?.[0];
+            if (!file) return;
+            try {
+                setStatus(`正在读取压缩包「${file.name}」…`);
+                const buf = await file.arrayBuffer();
+                const parsed = parseZipEntries(buf);
+                if (!parsed.entries.length) {
+                    setStatus(`压缩包内未找到可用图片（已跳过 ${parsed.skipped.length} 项）。`);
+                    return;
+                }
+                openBatchImportModal(parsed.entries, { sourceLabel: file.name, skipped: parsed.skipped });
+            } catch (err) {
+                setStatus(err?.message || '读取 ZIP 压缩包失败。');
+            } finally {
+                zipInp.value = '';
+            }
+        });
+        const zipBtn = el('button', '上传 ZIP 压缩包', 'menu_button');
+        zipBtn.type = 'button';
+        zipBtn.disabled = !storage;
+        zipBtn.addEventListener('click', () => zipInp.click());
+
+        const multiInp = document.createElement('input');
+        multiInp.type = 'file';
+        multiInp.accept = 'image/*';
+        multiInp.multiple = true;
+        multiInp.hidden = true;
+        multiInp.addEventListener('change', () => {
+            const files = [...(multiInp.files || [])];
+            if (!files.length) return;
+            const items = files.map(f => ({
+                path: f.webkitRelativePath || f.name,
+                mimeType: f.type || 'image/*',
+                readBlob: async () => f,
+            }));
+            openBatchImportModal(items, { sourceLabel: `已选 ${files.length} 张图片`, skipped: [] });
+            multiInp.value = '';
+        });
+        const multiBtn = el('button', '多选图片批量导入', 'menu_button');
+        multiBtn.type = 'button';
+        multiBtn.disabled = !storage;
+        multiBtn.addEventListener('click', () => multiInp.click());
+
+        batchActions.append(zipBtn, multiBtn, zipInp, multiInp);
+        batchCard.append(batchActions);
+        panel.append(batchCard);
 
         // Character & skins list
         const listCard = el('div', undefined, 'wbw-card wbw-cp-card');

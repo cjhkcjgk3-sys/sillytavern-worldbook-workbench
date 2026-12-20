@@ -8,11 +8,15 @@
 
 import { computeBoardLayout, computeTightCropBox } from './core.js';
 
-export function loadImageElement(src) {
+export function loadImageElement(src, label = '') {
     return new Promise((resolve, reject) => {
         const img = new Image();
         img.onload = () => resolve(img);
-        img.onerror = () => reject(new Error('无法解码所选图片，请确认是有效的 PNG/JPG/WebP。'));
+        img.onerror = () => reject(new Error(
+            label
+                ? `无法解码「${label}」，当前浏览器可能不支持该图片格式（如 HEIC/PSD）或文件已损坏，建议先转存为 PNG/JPG/WebP。`
+                : '无法解码所选图片，请确认文件未损坏且为浏览器支持的格式（PNG/JPG/WebP/AVIF/GIF/BMP）。',
+        ));
         img.src = src;
     });
 }
@@ -24,6 +28,60 @@ export async function readFileAsDataUrl(file) {
         reader.onerror = () => reject(new Error('读取图片文件失败。'));
         reader.readAsDataURL(file);
     });
+}
+
+/**
+ * Decode ANY browser-supported image Blob/File via object URL (lower memory than Data URI for huge PNGs)
+ * with `createImageBitmap` fallback, returning `{ source, width, height, dispose }`.
+ */
+export async function decodeImageBlob(blob, label = '') {
+    if (!blob) throw new Error('图片对象为空。');
+    const info = label ? `${label}（${blob.type || '未知格式'}，${(blob.size / 1024).toFixed(1)} KB）` : (blob.type || '未知格式');
+    if (typeof URL?.createObjectURL === 'function') {
+        const objUrl = URL.createObjectURL(blob);
+        try {
+            const img = await loadImageElement(objUrl, info);
+            return {
+                source: img,
+                width: img.naturalWidth || img.width,
+                height: img.naturalHeight || img.height,
+                dispose: () => URL.revokeObjectURL(objUrl),
+            };
+        } catch (err) {
+            URL.revokeObjectURL(objUrl);
+            if (typeof createImageBitmap !== 'function') throw err;
+        }
+    }
+    if (typeof createImageBitmap === 'function') {
+        try {
+            const bmp = await createImageBitmap(blob);
+            return {
+                source: bmp,
+                width: bmp.width,
+                height: bmp.height,
+                dispose: () => bmp.close?.(),
+            };
+        } catch {
+            throw new Error(`无法解码「${info}」，当前浏览器不支持直接解码该格式或文件已损坏，请转存为 PNG/JPG/WebP。`);
+        }
+    }
+    const url = await readFileAsDataUrl(blob);
+    const img = await loadImageElement(url, info);
+    return {
+        source: img,
+        width: img.naturalWidth || img.width,
+        height: img.naturalHeight || img.height,
+        dispose: () => {},
+    };
+}
+
+export async function preprocessPortraitBlob(blob, { fileName = '', ...opts } = {}) {
+    const decoded = await decodeImageBlob(blob, fileName || blob?.name || '');
+    try {
+        return await preprocessPortraitImage(decoded.source, opts);
+    } finally {
+        decoded.dispose();
+    }
 }
 
 export async function preprocessPortraitImage(img, {
@@ -111,9 +169,12 @@ export async function preprocessPortraitImage(img, {
 
     let mimeType = 'image/webp';
     let dataUrl = canvas.toDataURL(mimeType, quality);
-    if (!dataUrl.startsWith('data:image/webp;base64,')) {
+    if (!dataUrl || !dataUrl.startsWith('data:image/webp;base64,')) {
         mimeType = 'image/jpeg';
         dataUrl = canvas.toDataURL(mimeType, quality);
+    }
+    if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+        throw new Error('图片画布编码失败（可能原图分辨率过大），请尝试缩小后重试。');
     }
     const base64 = dataUrl.split(',')[1] || '';
     const bytes = Math.floor((base64.length * 3) / 4) - (base64.endsWith('==') ? 2 : (base64.endsWith('=') ? 1 : 0));

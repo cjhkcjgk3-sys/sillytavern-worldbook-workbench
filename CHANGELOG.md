@@ -181,3 +181,13 @@
 - 采用 A+B 双存储后端：检测到 `wbw-portraits-store` 时自动使用酒馆本地硬盘目录 `<user-root>/wbw-portraits/`（二进制图片文件 + 轻量索引，魔数校验、路径越界拦截、跨用户隔离）；未安装时自动退回浏览器 `IndexedDB`（零 `settings.json` 膨胀），并支持便携图库包 JSON 导入/导出互通。
 - 零 `fetch` 劫持、零聊天污染：基于 SillyTavern 官方 `CHAT_COMPLETION_SETTINGS_READY` 钩子（并配合 `CHAT_COMPLETION_PROMPT_READY` 跳过 `dryRun`），在发送瞬间将 `image_url`（Data URI）浅拷贝临时附带到末条 `user` 消息，不写入聊天正文、世界书或历史，不与 `流式防断流` / `Vertex AI 抗截断` 冲突，原生通吃 OpenAI 兼容、Google AI Studio 与 Vertex AI。
 - 支持出场角色全词边界识别（防「女仆/女仆长」「米娅/阿米娅」「Enterprise/Enterprises」误撞）、默认「首次登场发 1 次 + 切皮肤自动重发 + 一键本轮补发」（可切「每次提到都发」）、多皮肤切换、生成中止自动重试、以及前端 Canvas 预处理（自动紧裁透明边、铺中性浅灰底 `#D8DCE3`、可选鼠标/触屏拖框合成「全身 + 面部/眼部特写」二合一参考板，WebP/JPEG 自动降级）。
+
+## 0.10.6（2026-12-20，开发候选）
+
+更新人：Gemini
+
+- 修复部分图片格式无法选中或大图解码失败的问题：文件选择器放宽为 `image/*`（不再隐藏 AVIF / GIF / BMP / JFIF / SVG 等格式），前端改用 `URL.createObjectURL` + `createImageBitmap` 解码（降低大图内存压力），画布统一重编码为真实 WebP/JPEG 后写入；服务端 `wbw-portraits-store` 兼容归一化 `image/jpg` 与 `image/x-png` MIME；无法解码的格式（如部分浏览器下的 HEIC/PSD）给出包含文件名、MIME 与体积的明确提示。
+- 新增 **ZIP 压缩包与多选图片批量导入**（零第三方依赖，纯 JS 中央目录解析 + 原生 `DecompressionStream('deflate-raw')`，支持 UTF-8 与 GB18030 中文文件名、自动忽略 `__MACOSX`/`desktop.ini`/`Thumbs.db`、自动剥离外层公共文件夹、防加密/超大单张/ZIP64 越界保护）：
+  - 支持 `企业.png`、`企业_礼服.png`、`企业-泳装.png`、`企业（婚纱）.png`、`碧蓝航线/企业_泳装.png`、`[碧蓝航线] 企业_婚纱.png` 及可选「文件夹作为角色名」模式；
+  - 导入前提供可编辑预览表（微调作品/角色主名/皮肤名），同角色自动合并归组并兼容现有角色与世界书条目名。
+- 优化视觉参考提示词（`DEFAULT_PORTRAIT_HINT`）：从偏重眼部改为全面还原人物整体视觉特征（发型发色、五官神态、瞳色细节、体型气质、服饰款式/配色/层叠结构及配饰鞋袜等全部可见特征），界面文案同步对齐。
