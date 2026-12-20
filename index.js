@@ -225,6 +225,16 @@ function createKernelInstance() {
     });
 
     instance.registerModule({
+        id: 'worldbook_shard_fast',
+        title: '大书分片与极速检索',
+        tabLabel: '分片快搜',
+        kind: 'passive',
+        description: '直接加速酒馆原生搜索框（对全世界书生效），并配合服务端分片插件实现超大合集按需读正文、单条约 25 KB 极速修改与滚动时间戳快照回滚。',
+        defaultEnabled: false,
+        load: () => import('./modules/worldbook-shard-fast/index.js'),
+    });
+
+    instance.registerModule({
         id: 'stream_buffer',
         title: '流式防断流',
         tabLabel: '防断流',
