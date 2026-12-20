@@ -172,3 +172,12 @@
 - 支持删除确认方式双模式与自定义阈值：默认「每次删除都弹确认（展示删前/红色划线选中/删后上下文，防误删）」；可切换为「超过指定字数才弹确认（1–5000 字，默认 200 字，短句直删 + 可撤）」，并在阈值模式下仍对 HTML/代码块标签边界强制弹确认、对 ≥1200 字超长选区追加醒目提醒。遇 `message.extra.display_text` 或多处重复歧义时拒绝盲改并提示。
 - 优化 `core/selection-menu.js` 选区浮条定位：当选区跨越超过 55% 视口高度或贴近屏幕上下边缘时，自动钉在 `#form_sheld` 输入栏上方稳定露出，防止长选区时浮条挤出视口或遮挡手机系统复制菜单。
 - 验证：新增 4 组单元测试覆盖设置兼容性、阈值/标签边界/超长确认、四种原地操作与多步重载撤销/保存失败回滚；待浏览器与手机实机完成长按选区、软键盘弹窗与滚动保持交互验收。
+
+## 0.10.5（2026-12-20，开发候选）
+
+更新人：Gemini
+
+- 新增被动增强模块「角色立绘临时挂载」（`character_portraits`，默认关闭）及可选服务端硬盘图库插件 `server-plugins/wbw-portraits-store/`（PC 与 SillyDroid 通用）。
+- 采用 A+B 双存储后端：检测到 `wbw-portraits-store` 时自动使用酒馆本地硬盘目录 `<user-root>/wbw-portraits/`（二进制图片文件 + 轻量索引，魔数校验、路径越界拦截、跨用户隔离）；未安装时自动退回浏览器 `IndexedDB`（零 `settings.json` 膨胀），并支持便携图库包 JSON 导入/导出互通。
+- 零 `fetch` 劫持、零聊天污染：基于 SillyTavern 官方 `CHAT_COMPLETION_SETTINGS_READY` 钩子（并配合 `CHAT_COMPLETION_PROMPT_READY` 跳过 `dryRun`），在发送瞬间将 `image_url`（Data URI）浅拷贝临时附带到末条 `user` 消息，不写入聊天正文、世界书或历史，不与 `流式防断流` / `Vertex AI 抗截断` 冲突，原生通吃 OpenAI 兼容、Google AI Studio 与 Vertex AI。
+- 支持出场角色全词边界识别（防「女仆/女仆长」「米娅/阿米娅」「Enterprise/Enterprises」误撞）、默认「首次登场发 1 次 + 切皮肤自动重发 + 一键本轮补发」（可切「每次提到都发」）、多皮肤切换、生成中止自动重试、以及前端 Canvas 预处理（自动紧裁透明边、铺中性浅灰底 `#D8DCE3`、可选鼠标/触屏拖框合成「全身 + 面部/眼部特写」二合一参考板，WebP/JPEG 自动降级）。

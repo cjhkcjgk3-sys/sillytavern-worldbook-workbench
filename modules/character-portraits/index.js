@@ -1,0 +1,748 @@
+import {
+    buildRecentScanText,
+    createPortraitSessionTracker,
+    emptyManifest,
+    injectEphemeralPortraits,
+    makeSafeId,
+    normalizeSettings,
+    parseAliasesInput,
+    resolveEffectiveSkinId,
+    SETTINGS_STORAGE_KEY,
+    SKIN_PREF_STORAGE_KEY,
+} from './core.js';
+import { loadImageElement, preprocessPortraitImage, readFileAsDataUrl } from './preprocess.js';
+import { createPortraitStorage } from './storage.js';
+
+function el(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+}
+
+function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1048576).toFixed(2)} MB`;
+}
+
+function scopeOf(c) {
+    if (!c) return '';
+    return JSON.stringify([
+        c.groupId ?? null,
+        c.groupId ? null : c.characters?.[c.characterId]?.avatar ?? null,
+        c.getCurrentChatId?.() ?? c.chatId ?? null,
+    ]);
+}
+
+function readJsonStorage(storage, key, fallback) {
+    try {
+        const raw = storage?.getItem?.(key);
+        if (!raw) return fallback;
+        return JSON.parse(raw);
+    } catch {
+        return fallback;
+    }
+}
+
+function writeJsonStorage(storage, key, value) {
+    try {
+        storage?.setItem?.(key, JSON.stringify(value));
+    } catch {
+        // ignore quota errors
+    }
+}
+
+export async function mount(modCtx) {
+    const hasDom = typeof document !== 'undefined';
+    const localStore = modCtx.hostApis?.storage ?? globalThis.localStorage;
+    const ctx = () => modCtx.getHostContext();
+
+    let settings = normalizeSettings(readJsonStorage(localStore, SETTINGS_STORAGE_KEY, {}));
+    const tracker = createPortraitSessionTracker({
+        skinPrefs: readJsonStorage(localStore, SKIN_PREF_STORAGE_KEY, {}),
+        onSkinPrefsChange: prefs => writeJsonStorage(localStore, SKIN_PREF_STORAGE_KEY, prefs),
+    });
+
+    let storage = null;
+    let manifest = emptyManifest();
+    let statusText = '';
+    let lastAttachSummary = '本会话尚未附带过立绘。';
+    let lastPromptDryRun = false;
+    let activeModal = null;
+    let modalKeyHandler = null;
+    let initError = '';
+    let disposed = false;
+
+    function setStatus(msg) {
+        statusText = msg;
+        const node = panel?.querySelector('[data-cp-status]');
+        if (node) node.textContent = msg;
+    }
+
+    function updateSettings(patch) {
+        settings = normalizeSettings({ ...settings, ...patch });
+        writeJsonStorage(localStore, SETTINGS_STORAGE_KEY, settings);
+        renderPanel();
+    }
+
+    async function initStorage(preferredMode = settings.storageBackend) {
+        initError = '';
+        try {
+            const next = await createPortraitStorage({
+                preferredMode,
+                getHeaders: () => ctx()?.getRequestHeaders?.() || {},
+            });
+            if (disposed) return;
+            storage = next;
+            manifest = await storage.getManifest();
+            setStatus(`图库就绪：${storage.label}`);
+        } catch (err) {
+            if (disposed) return;
+            initError = err?.message || '初始化立绘图库失败。';
+            setStatus(initError);
+        }
+        renderPanel();
+    }
+
+    function closeModal() {
+        if (modalKeyHandler && hasDom) {
+            document.removeEventListener('keydown', modalKeyHandler, true);
+            modalKeyHandler = null;
+        }
+        activeModal?.remove();
+        activeModal = null;
+    }
+
+    function openUploadSkinModal(charObj) {
+        if (!hasDom || !storage) return;
+        closeModal();
+        const overlay = el('div', undefined, 'wbw-cp-modal-backdrop');
+        const box = el('div', undefined, 'wbw-cp-modal');
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-label', `上传立绘皮肤 - ${charObj.name}`);
+
+        const head = el('div', undefined, 'wbw-module-row-head');
+        const closeBtn = el('button', '×', 'menu_button');
+        closeBtn.type = 'button';
+        closeBtn.addEventListener('click', closeModal);
+        head.append(el('strong', `为「${charObj.name}」上传立绘 / 皮肤`), closeBtn);
+        box.append(head);
+
+        const labelInp = document.createElement('input');
+        labelInp.type = 'text';
+        labelInp.className = 'text_pole';
+        labelInp.placeholder = '皮肤名称（如：原皮、礼服、泳装、睡衣）';
+        labelInp.value = Object.keys(charObj.skins || {}).length === 0 ? '原皮' : '';
+
+        const setDefaultLbl = el('label', undefined, 'checkbox_label');
+        const setDefaultChk = document.createElement('input');
+        setDefaultChk.type = 'checkbox';
+        setDefaultChk.checked = Object.keys(charObj.skins || {}).length === 0;
+        setDefaultLbl.append(setDefaultChk, el('span', '设为默认皮肤'));
+
+        const fileInp = document.createElement('input');
+        fileInp.type = 'file';
+        fileInp.accept = 'image/png,image/jpeg,image/webp';
+        fileInp.className = 'text_pole';
+
+        const cropHint = el(
+            'small',
+            '选图后会自动裁掉透明空白、铺中性底色并生成预览。若想让模型看清眼瞳图案，直接在原图上拖框圈出脸/眼区域，会自动拼出「全身 + 特写」二合一参考板。',
+            'wbw-muted-text',
+        );
+
+        const stageWrap = el('div', undefined, 'wbw-cp-stage-wrap');
+        stageWrap.hidden = true;
+        const stage = el('div', undefined, 'wbw-cp-crop-stage');
+        const srcImg = document.createElement('img');
+        srcImg.alt = '原图预览';
+        srcImg.draggable = false;
+        const selBox = el('div', undefined, 'wbw-cp-crop-box');
+        selBox.hidden = true;
+        stage.append(srcImg, selBox);
+
+        const clearBoxBtn = el('button', '清除特写框（仅用全身紧裁）', 'menu_button');
+        clearBoxBtn.type = 'button';
+
+        const previewWrap = el('div', undefined, 'wbw-cp-preview-wrap');
+        const previewImg = document.createElement('img');
+        previewImg.alt = '预处理输出预览';
+        const previewMeta = el('small', '', 'wbw-muted-text');
+        previewWrap.append(previewImg, previewMeta);
+        stageWrap.append(
+            el('small', '① 在原图上拖动圈出面部/眼部特写（可选）：', 'wbw-muted-text'),
+            stage,
+            clearBoxBtn,
+            el('small', '② 实际发给模型的参考板预览：', 'wbw-muted-text'),
+            previewWrap,
+        );
+
+        const errNode = el('div', '', 'wbw-cp-err');
+        errNode.hidden = true;
+
+        const saveBtn = el('button', '保存皮肤到图库', 'menu_button');
+        saveBtn.type = 'button';
+        saveBtn.disabled = true;
+
+        let loadedImg = null;
+        let insetNormRect = null;
+        let processed = null;
+        let dragStart = null;
+        let reprocessSeq = 0;
+
+        async function rebuildPreview() {
+            if (!loadedImg) return;
+            const mySeq = ++reprocessSeq;
+            errNode.hidden = true;
+            try {
+                const res = await preprocessPortraitImage(loadedImg, {
+                    bgColor: settings.bgColor,
+                    maxLongSide: settings.maxLongSide,
+                    quality: settings.quality,
+                    trimAlpha: settings.trimAlpha,
+                    insetNormRect,
+                });
+                if (mySeq !== reprocessSeq) return;
+                processed = res;
+                previewImg.src = res.dataUrl;
+                previewMeta.textContent = `输出 ${res.width}×${res.height} · ${res.mimeType.replace('image/', '').toUpperCase()} · ${formatBytes(res.bytes)}${res.trimmed ? ' · 已裁空白' : ''}${res.hasFaceInset ? ' · 含眼部特写' : ''}（原图 ${res.originalW}×${res.originalH}）`;
+                saveBtn.disabled = false;
+            } catch (err) {
+                if (mySeq !== reprocessSeq) return;
+                processed = null;
+                saveBtn.disabled = true;
+                errNode.textContent = err?.message || '预处理失败。';
+                errNode.hidden = false;
+            }
+        }
+
+        function syncBoxVisual() {
+            if (!insetNormRect) {
+                selBox.hidden = true;
+                return;
+            }
+            selBox.hidden = false;
+            selBox.style.left = `${(insetNormRect.x * 100).toFixed(2)}%`;
+            selBox.style.top = `${(insetNormRect.y * 100).toFixed(2)}%`;
+            selBox.style.width = `${(insetNormRect.w * 100).toFixed(2)}%`;
+            selBox.style.height = `${(insetNormRect.h * 100).toFixed(2)}%`;
+        }
+
+        const normPoint = (ev) => {
+            const r = srcImg.getBoundingClientRect();
+            const x = Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width)));
+            const y = Math.max(0, Math.min(1, (ev.clientY - r.top) / Math.max(1, r.height)));
+            return { x, y };
+        };
+
+        stage.addEventListener('pointerdown', (ev) => {
+            if (!loadedImg) return;
+            ev.preventDefault();
+            stage.setPointerCapture?.(ev.pointerId);
+            dragStart = normPoint(ev);
+        });
+        stage.addEventListener('pointermove', (ev) => {
+            if (!dragStart) return;
+            ev.preventDefault();
+            const cur = normPoint(ev);
+            insetNormRect = {
+                x: Math.min(dragStart.x, cur.x),
+                y: Math.min(dragStart.y, cur.y),
+                w: Math.abs(cur.x - dragStart.x),
+                h: Math.abs(cur.y - dragStart.y),
+            };
+            syncBoxVisual();
+        });
+        const endDrag = () => {
+            if (!dragStart) return;
+            dragStart = null;
+            if (insetNormRect && (insetNormRect.w < 0.03 || insetNormRect.h < 0.03)) {
+                insetNormRect = null;
+                syncBoxVisual();
+            }
+            void rebuildPreview();
+        };
+        stage.addEventListener('pointerup', endDrag);
+        stage.addEventListener('pointercancel', endDrag);
+
+        clearBoxBtn.addEventListener('click', () => {
+            insetNormRect = null;
+            syncBoxVisual();
+            void rebuildPreview();
+        });
+
+        fileInp.addEventListener('change', async () => {
+            const file = fileInp.files?.[0];
+            if (!file) return;
+            errNode.hidden = true;
+            try {
+                const url = await readFileAsDataUrl(file);
+                loadedImg = await loadImageElement(url);
+                srcImg.src = url;
+                insetNormRect = null;
+                syncBoxVisual();
+                stageWrap.hidden = false;
+                if (!labelInp.value.trim()) {
+                    labelInp.value = file.name.replace(/\.[^.]+$/, '').slice(0, 24);
+                }
+                await rebuildPreview();
+            } catch (err) {
+                errNode.textContent = err?.message || '读取图片失败。';
+                errNode.hidden = false;
+            }
+        });
+
+        saveBtn.addEventListener('click', async () => {
+            if (!processed) return;
+            saveBtn.disabled = true;
+            try {
+                const skinId = makeSafeId('skin');
+                const label = labelInp.value.trim() || skinId;
+                const res = await storage.putSkin(charObj.id, skinId, {
+                    label,
+                    mimeType: processed.mimeType,
+                    base64: processed.base64,
+                    bytes: processed.bytes,
+                    width: processed.width,
+                    height: processed.height,
+                    hasFaceInset: processed.hasFaceInset,
+                    setDefault: setDefaultChk.checked,
+                });
+                manifest = res.manifest;
+                // Automatically switch current chat preview to newly uploaded skin if it's default
+                if (setDefaultChk.checked) {
+                    tracker.queueResend(scopeOf(ctx()), charObj.id);
+                }
+                closeModal();
+                setStatus(`已保存「${charObj.name} - ${label}」（${formatBytes(processed.bytes)}）。`);
+                renderPanel();
+            } catch (err) {
+                saveBtn.disabled = false;
+                errNode.textContent = err?.message || '保存皮肤失败。';
+                errNode.hidden = false;
+            }
+        });
+
+        const actions = el('div', undefined, 'wbw-actions');
+        const cancelBtn = el('button', '取消', 'menu_button');
+        cancelBtn.type = 'button';
+        cancelBtn.addEventListener('click', closeModal);
+        actions.append(saveBtn, cancelBtn);
+
+        box.append(labelInp, setDefaultLbl, fileInp, cropHint, stageWrap, errNode, actions);
+        overlay.append(box);
+        overlay.addEventListener('click', e => { if (e.target === overlay) closeModal(); });
+        modalKeyHandler = e => { if (e.key === 'Escape') closeModal(); };
+        document.addEventListener('keydown', modalKeyHandler, true);
+        document.body.appendChild(overlay);
+        activeModal = overlay;
+    }
+
+    // --- Event hooks: ephemeral injection with zero window.fetch patch ---
+    const events = ctx()?.eventTypes ?? ctx()?.event_types ?? {};
+    if (events.CHAT_COMPLETION_PROMPT_READY) {
+        modCtx.onEvent(events.CHAT_COMPLETION_PROMPT_READY, (eventData) => {
+            lastPromptDryRun = Boolean(eventData?.dryRun);
+        });
+    }
+    if (events.CHAT_COMPLETION_SETTINGS_READY) {
+        modCtx.onEvent(events.CHAT_COMPLETION_SETTINGS_READY, async (generateData) => {
+            const isDryRun = lastPromptDryRun;
+            lastPromptDryRun = false;
+            if (isDryRun || !storage || !generateData || !Array.isArray(generateData.messages)) return;
+            const c = ctx();
+            const sc = scopeOf(c);
+            const scanText = buildRecentScanText(c?.chat ?? [], settings.scanMessageCount);
+            const selected = tracker.selectForTurn({
+                scope: sc,
+                manifest,
+                scanText,
+                sendMode: settings.sendMode,
+                maxImages: settings.maxImagesPerRequest,
+            });
+            if (!selected.length) return;
+
+            const attachments = [];
+            for (const item of selected) {
+                try {
+                    const dataUrl = await storage.getSkinDataUrl(item.charId, item.skinId);
+                    if (dataUrl) attachments.push({ ...item, dataUrl });
+                } catch (err) {
+                    console.warn('[立绘挂载] 读取皮肤失败：', item.charId, item.skinId, err);
+                }
+            }
+            if (!attachments.length) return;
+
+            const res = injectEphemeralPortraits(generateData, attachments, {
+                detailLevel: settings.detailLevel,
+                includePromptHint: settings.includePromptHint,
+                dryRun: isDryRun,
+            });
+            if (res.injected) {
+                tracker.beginPending(sc, attachments);
+                lastAttachSummary = `最近请求已临时附带 ${res.count} 张：${res.labels.join('、')}`;
+                modCtx.track?.('attach_portrait_turn');
+                const sumNode = panel?.querySelector('[data-cp-last]');
+                if (sumNode) sumNode.textContent = lastAttachSummary;
+            }
+        });
+    }
+    if (events.MESSAGE_RECEIVED) {
+        modCtx.onEvent(events.MESSAGE_RECEIVED, () => {
+            const c = ctx();
+            const committed = tracker.commitPending(scopeOf(c));
+            if (committed) renderPanel();
+        });
+    }
+    if (events.GENERATION_STOPPED) {
+        modCtx.onEvent(events.GENERATION_STOPPED, () => {
+            tracker.abortPending();
+        });
+    }
+    if (events.CHAT_CHANGED) {
+        modCtx.onEvent(events.CHAT_CHANGED, () => {
+            tracker.abortPending();
+            renderPanel();
+        });
+    }
+
+    // --- Passive drawer UI ---
+    const panel = hasDom ? el('div', undefined, 'wbw-module-panel wbw-cp-panel') : null;
+    if (panel) {
+        panel.dataset.modulePanel = modCtx.id;
+        modCtx.mountPanel(panel);
+        modCtx.loadStyle(new URL('./style.css', import.meta.url).href);
+    }
+
+    function renderPanel() {
+        if (!panel || !modCtx.isCurrent() || disposed) return;
+        panel.replaceChildren();
+
+        const c = ctx();
+        const sc = scopeOf(c);
+        const chars = Object.values(manifest.characters || {});
+        const totalSkins = chars.reduce((acc, ch) => acc + Object.keys(ch.skins || {}).length, 0);
+
+        // Status card
+        const statusCard = el('div', undefined, 'wbw-card wbw-cp-card');
+        const head = el('div', undefined, 'wbw-module-row-head');
+        const badge = el('span', storage ? storage.label : (initError ? '初始化失败' : '检测存储中…'), 'wbw-badge');
+        badge.dataset.tone = storage?.name === 'server' ? 'ok' : (storage ? 'info' : 'warn');
+        const redetectBtn = el('button', '重新检测存储', 'menu_button');
+        redetectBtn.type = 'button';
+        redetectBtn.addEventListener('click', () => { void initStorage(settings.storageBackend); });
+        head.append(el('strong', `已登记 ${chars.length} 角色 / ${totalSkins} 皮肤`), badge, redetectBtn);
+        statusCard.append(head);
+
+        const lastNode = el('small', lastAttachSummary, 'wbw-muted-text');
+        lastNode.dataset.cpLast = '';
+        const stNode = el('div', statusText, 'wbw-status');
+        stNode.dataset.cpStatus = '';
+        statusCard.append(
+            lastNode,
+            el('small', '挂在官方 CHAT_COMPLETION_SETTINGS_READY 钩子上：发请求前临时附带、发完即丢，不写入聊天正文/世界书/历史，不劫持 fetch，兼容 OpenAI 兼容、AI Studio 与 Vertex AI。', 'wbw-muted-text'),
+            stNode,
+        );
+        panel.append(statusCard);
+
+        // Strategy card
+        const optCard = el('div', undefined, 'wbw-card wbw-cp-card');
+        optCard.append(el('strong', '发送与预处理设置'));
+        const grid = el('div', undefined, 'wbw-cp-grid-2');
+
+        const backendSel = document.createElement('select');
+        backendSel.className = 'text_pole';
+        backendSel.add(new Option('自动（有服务端插件用硬盘，否则 IndexedDB）', 'auto'));
+        backendSel.add(new Option('强制浏览器 IndexedDB', 'indexeddb'));
+        backendSel.add(new Option('强制服务端硬盘目录', 'server'));
+        backendSel.value = settings.storageBackend;
+        backendSel.addEventListener('change', () => {
+            updateSettings({ storageBackend: backendSel.value });
+            void initStorage(backendSel.value);
+        });
+        const bLbl = el('label', '存储方式');
+        bLbl.append(backendSel);
+
+        const modeSel = document.createElement('select');
+        modeSel.className = 'text_pole';
+        modeSel.add(new Option('首次登场 + 切皮重发 + 一键补发（推荐省 Token）', 'first_seen'));
+        modeSel.add(new Option('每次提到都发（便于测试对比）', 'always_mentioned'));
+        modeSel.value = settings.sendMode;
+        modeSel.addEventListener('change', () => updateSettings({ sendMode: modeSel.value }));
+        const mLbl = el('label', '发送策略');
+        mLbl.append(modeSel);
+
+        const maxImgInp = document.createElement('input');
+        maxImgInp.type = 'number';
+        maxImgInp.min = '1';
+        maxImgInp.max = '6';
+        maxImgInp.className = 'text_pole';
+        maxImgInp.value = String(settings.maxImagesPerRequest);
+        maxImgInp.addEventListener('change', () => updateSettings({ maxImagesPerRequest: maxImgInp.value }));
+        const maxLbl = el('label', '单轮最多附带（张）');
+        maxLbl.append(maxImgInp);
+
+        const detailSel = document.createElement('select');
+        detailSel.className = 'text_pole';
+        detailSel.add(new Option('高清晰度（high，推荐看清眼瞳）', 'high'));
+        detailSel.add(new Option('低清晰度（low，更省 Token）', 'low'));
+        detailSel.value = settings.detailLevel;
+        detailSel.addEventListener('change', () => updateSettings({ detailLevel: detailSel.value }));
+        const dLbl = el('label', '图片清晰度档位');
+        dLbl.append(detailSel);
+
+        const sideInp = document.createElement('input');
+        sideInp.type = 'number';
+        sideInp.min = '512';
+        sideInp.max = '2048';
+        sideInp.step = '64';
+        sideInp.className = 'text_pole';
+        sideInp.value = String(settings.maxLongSide);
+        sideInp.addEventListener('change', () => updateSettings({ maxLongSide: sideInp.value }));
+        const sideLbl = el('label', '预处理最长边（px）');
+        sideLbl.append(sideInp);
+
+        const bgInp = document.createElement('input');
+        bgInp.type = 'text';
+        bgInp.className = 'text_pole';
+        bgInp.value = settings.bgColor;
+        bgInp.addEventListener('change', () => updateSettings({ bgColor: bgInp.value }));
+        const bgLbl = el('label', '透明底填充色');
+        bgLbl.append(bgInp);
+
+        grid.append(bLbl, mLbl, maxLbl, dLbl, sideLbl, bgLbl);
+
+        const chkRow = el('div', undefined, 'wbw-actions');
+        const trimLbl = el('label', undefined, 'checkbox_label');
+        const trimChk = document.createElement('input');
+        trimChk.type = 'checkbox';
+        trimChk.checked = settings.trimAlpha;
+        trimChk.addEventListener('change', () => updateSettings({ trimAlpha: trimChk.checked }));
+        trimLbl.append(trimChk, el('span', '自动裁掉透明空白边'));
+
+        const hintLbl = el('label', undefined, 'checkbox_label');
+        const hintChk = document.createElement('input');
+        hintChk.type = 'checkbox';
+        hintChk.checked = settings.includePromptHint;
+        hintChk.addEventListener('change', () => updateSettings({ includePromptHint: hintChk.checked }));
+        hintLbl.append(hintChk, el('span', '附带一句简短视觉参考提示'));
+
+        const resetChatBtn = el('button', '重置本聊天已发记录', 'menu_button');
+        resetChatBtn.type = 'button';
+        resetChatBtn.addEventListener('click', () => {
+            tracker.resetChat(sc);
+            setStatus('已重置本聊天立绘已发记录，下次提到角色时会重新发送 1 次。');
+            renderPanel();
+        });
+
+        chkRow.append(trimLbl, hintLbl, resetChatBtn);
+        optCard.append(grid, chkRow);
+        panel.append(optCard);
+
+        // Add character card
+        const addCard = el('div', undefined, 'wbw-card wbw-cp-card');
+        addCard.append(el('strong', '新增角色'));
+        const addGrid = el('div', undefined, 'wbw-cp-grid-3');
+        const nameInp = document.createElement('input');
+        nameInp.type = 'text';
+        nameInp.className = 'text_pole';
+        nameInp.placeholder = '角色主名（如：企业）';
+        const aliasInp = document.createElement('input');
+        aliasInp.type = 'text';
+        aliasInp.className = 'text_pole';
+        aliasInp.placeholder = '别名，逗号分隔（可选）';
+        const workInp = document.createElement('input');
+        workInp.type = 'text';
+        workInp.className = 'text_pole';
+        workInp.placeholder = '作品名（如：碧蓝航线）';
+        addGrid.append(nameInp, aliasInp, workInp);
+
+        const addBtn = el('button', '添加角色到图库', 'menu_button');
+        addBtn.type = 'button';
+        addBtn.disabled = !storage;
+        addBtn.addEventListener('click', async () => {
+            const name = nameInp.value.trim();
+            if (!name) { setStatus('请输入角色主名。'); return; }
+            try {
+                const res = await storage.upsertCharacter({
+                    id: makeSafeId('char'),
+                    name,
+                    aliases: parseAliasesInput(aliasInp.value),
+                    work: workInp.value.trim(),
+                });
+                manifest = res.manifest;
+                setStatus(`已新增角色「${name}」，可点击下方「上传皮肤」导入立绘。`);
+                renderPanel();
+            } catch (err) {
+                setStatus(err?.message || '新增角色失败。');
+            }
+        });
+        addCard.append(addGrid, addBtn);
+        panel.append(addCard);
+
+        // Character & skins list
+        const listCard = el('div', undefined, 'wbw-card wbw-cp-card');
+        listCard.append(el('strong', `角色立绘清单（${chars.length}）`));
+        if (!chars.length) {
+            listCard.append(el('small', '还没有登记任何角色。先在上面添加角色名，再上传 1 张或多张皮肤立绘即可试跑。', 'wbw-muted-text'));
+        } else {
+            const pendingSet = new Set(tracker.getPendingResendList(sc));
+            for (const ch of chars.sort((a, b) => a.name.localeCompare(b.name))) {
+                const row = el('div', undefined, 'wbw-cp-char-row');
+                const top = el('div', undefined, 'wbw-module-row-head');
+                const titleWrap = el('span');
+                titleWrap.append(el('strong', ch.work ? `[${ch.work}] ${ch.name}` : ch.name));
+                if (ch.aliases?.length) titleWrap.append(el('small', `（别名：${ch.aliases.join('、')}）`, 'wbw-muted-text'));
+
+                const skinIds = Object.keys(ch.skins || {});
+                const effSkin = resolveEffectiveSkinId(ch, tracker.getSkinOverride(sc, ch.id));
+                const sentSkin = tracker.getSentStatus(sc, ch.id);
+                const stateBadge = el('span', pendingSet.has(ch.id) ? '待本轮补发' : (sentSkin === effSkin && effSkin ? '本聊天已发' : '未发/换装待发'), 'wbw-badge');
+                stateBadge.dataset.tone = pendingSet.has(ch.id) ? 'warn' : (sentSkin === effSkin && effSkin ? 'ok' : 'muted');
+                top.append(titleWrap, stateBadge);
+                row.append(top);
+
+                const ctl = el('div', undefined, 'wbw-actions');
+                if (skinIds.length) {
+                    const skinSel = document.createElement('select');
+                    skinSel.className = 'text_pole wbw-cp-skin-sel';
+                    for (const sid of skinIds) {
+                        const s = ch.skins[sid];
+                        skinSel.add(new Option(`${s.label} (${s.width}×${s.height}${s.hasFaceInset ? '·特写' : ''})`, sid, sid === effSkin, sid === effSkin));
+                    }
+                    skinSel.addEventListener('change', () => {
+                        tracker.setSkinOverride(sc, ch.id, skinSel.value);
+                        setStatus(`已为本聊天切换「${ch.name}」为皮肤「${ch.skins[skinSel.value]?.label || skinSel.value}」，下次提及将自动重发。`);
+                        renderPanel();
+                    });
+                    ctl.append(skinSel);
+
+                    const resendBtn = el('button', '本轮补发', 'menu_button');
+                    resendBtn.type = 'button';
+                    resendBtn.addEventListener('click', () => {
+                        tracker.queueResend(sc, ch.id);
+                        setStatus(`已将「${ch.name}」加入下一轮强制补发队列（仅发送 1 次）。`);
+                        renderPanel();
+                    });
+                    ctl.append(resendBtn);
+
+                    const delSkinBtn = el('button', '删当前皮', 'menu_button');
+                    delSkinBtn.type = 'button';
+                    delSkinBtn.addEventListener('click', async () => {
+                        if (!effSkin) return;
+                        try {
+                            const res = await storage.deleteSkin(ch.id, effSkin);
+                            manifest = res.manifest;
+                            renderPanel();
+                        } catch (err) {
+                            setStatus(err?.message || '删除皮肤失败。');
+                        }
+                    });
+                    ctl.append(delSkinBtn);
+                }
+
+                const upBtn = el('button', '上传皮肤', 'menu_button');
+                upBtn.type = 'button';
+                upBtn.disabled = !storage;
+                upBtn.addEventListener('click', () => openUploadSkinModal(ch));
+
+                const delCharBtn = el('button', '删角色', 'menu_button');
+                delCharBtn.type = 'button';
+                delCharBtn.disabled = !storage;
+                delCharBtn.addEventListener('click', async () => {
+                    try {
+                        const res = await storage.deleteCharacter(ch.id);
+                        manifest = res.manifest;
+                        renderPanel();
+                    } catch (err) {
+                        setStatus(err?.message || '删除角色失败。');
+                    }
+                });
+
+                ctl.append(upBtn, delCharBtn);
+                row.append(ctl);
+                listCard.append(row);
+            }
+        }
+        panel.append(listCard);
+
+        // Import / Export pack
+        const packCard = el('div', undefined, 'wbw-card wbw-cp-card');
+        packCard.append(el('strong', '图库包导入 / 导出（IndexedDB 与服务端目录互通）'));
+        const pActions = el('div', undefined, 'wbw-actions');
+        const exportBtn = el('button', '导出图库包（JSON）', 'menu_button');
+        exportBtn.type = 'button';
+        exportBtn.disabled = !storage || !chars.length;
+        exportBtn.addEventListener('click', async () => {
+            try {
+                const pack = await storage.exportPack();
+                const blob = new Blob([JSON.stringify(pack)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `wbw-portraits-pack-${new Date().toISOString().slice(0, 10)}.json`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                setStatus('已导出便携图库包。');
+            } catch (err) {
+                setStatus(err?.message || '导出失败。');
+            }
+        });
+
+        const importInp = document.createElement('input');
+        importInp.type = 'file';
+        importInp.accept = 'application/json';
+        importInp.hidden = true;
+        importInp.addEventListener('change', async () => {
+            const file = importInp.files?.[0];
+            if (!file) return;
+            try {
+                const text = await file.text();
+                const res = await storage.importPack(JSON.parse(text));
+                manifest = res.manifest;
+                setStatus(`已导入 ${res.charCount} 个角色 / ${res.skinCount} 张立绘皮肤。`);
+                renderPanel();
+            } catch (err) {
+                setStatus(err?.message || '导入失败。');
+            } finally {
+                importInp.value = '';
+            }
+        });
+        const importBtn = el('button', '导入图库包（JSON）', 'menu_button');
+        importBtn.type = 'button';
+        importBtn.disabled = !storage;
+        importBtn.addEventListener('click', () => importInp.click());
+
+        pActions.append(exportBtn, importBtn, importInp);
+        packCard.append(pActions);
+        panel.append(packCard);
+    }
+
+    if (hasDom) {
+        await initStorage(settings.storageBackend);
+    }
+
+    function unmount() {
+        disposed = true;
+        closeModal();
+        storage?.clearCache?.();
+        tracker.abortPending();
+        panel?.remove();
+    }
+
+    modCtx.signal.addEventListener('abort', unmount, { once: true });
+
+    return {
+        element: panel,
+        tracker,
+        getSettings: () => settings,
+        updateSettings,
+        refreshStorage: () => initStorage(settings.storageBackend),
+        onPopupOpen: () => renderPanel(),
+        unmount,
+    };
+}
