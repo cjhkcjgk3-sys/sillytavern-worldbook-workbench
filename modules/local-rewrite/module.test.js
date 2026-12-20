@@ -3,9 +3,14 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { createAnchor, locateOccurrenceInRaw } from '../../core/text-anchor.js';
 import {
+    computeQuickEditReplacement,
     createLocalRewriteController,
+    DEFAULT_QUICK_EDIT_SETTINGS,
+    normalizeQuickEditSettings,
     parseNumberedRewriteResponse,
     REQ_PROMPT_KEY,
+    REWRITE_STORAGE_KEY,
+    shouldConfirmQuickDelete,
 } from './core.js';
 
 const REPLACE_CASE = JSON.parse(
@@ -323,4 +328,211 @@ test('B03：普通重抽/空要求重抽无额外注入，附加要求按轮生�
     });
     assert.equal(undoMid.ok, true);
     assert.equal(chat[2].mes, rawMid);
+});
+
+test('快删快改设置：兼容旧存储默认值、独立开关持久化与阈值边界钳制', () => {
+    const storage = memoryStorage();
+    // 模拟旧版无 quickEdit 字段的本地数据
+    storage.setItem(REWRITE_STORAGE_KEY, JSON.stringify({ version: 1, history: [], savedRequirements: [] }));
+    const ctrl = createLocalRewriteController({ storage });
+    assert.deepEqual(ctrl.state.quickEdit, DEFAULT_QUICK_EDIT_SETTINGS);
+    assert.equal(ctrl.state.quickEdit.enabled, false);
+    assert.equal(ctrl.state.quickEdit.confirmDeleteMode, 'always');
+    assert.equal(ctrl.state.quickEdit.confirmDeleteThreshold, 200);
+
+    ctrl.updateQuickEditSettings({ enabled: true, confirmDeleteMode: 'threshold', confirmDeleteThreshold: 88.9 });
+    const reloaded = createLocalRewriteController({ storage });
+    assert.equal(reloaded.state.quickEdit.enabled, true);
+    assert.equal(reloaded.state.quickEdit.confirmDeleteMode, 'threshold');
+    assert.equal(reloaded.state.quickEdit.confirmDeleteThreshold, 88);
+
+    assert.equal(normalizeQuickEditSettings({ confirmDeleteThreshold: 0 }).confirmDeleteThreshold, 200);
+    assert.equal(normalizeQuickEditSettings({ confirmDeleteThreshold: -10 }).confirmDeleteThreshold, 200);
+    assert.equal(normalizeQuickEditSettings({ confirmDeleteThreshold: 99999 }).confirmDeleteThreshold, 5000);
+    assert.equal(normalizeQuickEditSettings({ confirmDeleteMode: 'invalid' }).confirmDeleteMode, 'always');
+});
+
+test('快删确认策略：每次确认、自定义字数阈值、HTML/代码块标签边界强制确认与超长提示', () => {
+    const plain = '这是一段普通正文，没有标签。';
+    const alwaysRes = shouldConfirmQuickDelete({
+        quote: '普通',
+        rawText: plain,
+        rawStart: 4,
+        rawEnd: 6,
+        settings: { enabled: true, confirmDeleteMode: 'always', confirmDeleteThreshold: 200 },
+    });
+    assert.equal(alwaysRes.confirm, true);
+
+    const withinThr = shouldConfirmQuickDelete({
+        quote: '1234567890',
+        rawText: '前缀1234567890后缀',
+        rawStart: 2,
+        rawEnd: 12,
+        settings: { enabled: true, confirmDeleteMode: 'threshold', confirmDeleteThreshold: 10 },
+    });
+    assert.equal(withinThr.confirm, false);
+
+    const overThr = shouldConfirmQuickDelete({
+        quote: '12345678901',
+        rawText: '前缀12345678901后缀',
+        rawStart: 2,
+        rawEnd: 13,
+        settings: { enabled: true, confirmDeleteMode: 'threshold', confirmDeleteThreshold: 10 },
+    });
+    assert.equal(overThr.confirm, true);
+    assert.equal(overThr.reasons.some(r => r.includes('11 字') && r.includes('10 字')), true);
+
+    const insideTagRaw = '正文<div class="stat">数值</div>末尾';
+    const insideTag = shouldConfirmQuickDelete({
+        quote: 'stat',
+        rawText: insideTagRaw,
+        rawStart: insideTagRaw.indexOf('stat'),
+        rawEnd: insideTagRaw.indexOf('stat') + 4,
+        settings: { enabled: true, confirmDeleteMode: 'threshold', confirmDeleteThreshold: 200 },
+    });
+    assert.equal(insideTag.confirm, true);
+    assert.equal(insideTag.tagRisk, true);
+
+    const codeFenceRaw = '前\n```js\nconst a = 1;\n```\n后';
+    const codeFence = shouldConfirmQuickDelete({
+        quote: '```js',
+        rawText: codeFenceRaw,
+        rawStart: codeFenceRaw.indexOf('```js'),
+        rawEnd: codeFenceRaw.indexOf('```js') + 5,
+        settings: { enabled: true, confirmDeleteMode: 'threshold', confirmDeleteThreshold: 200 },
+    });
+    assert.equal(codeFence.confirm, true);
+    assert.equal(codeFence.tagRisk, true);
+
+    const longText = '字'.repeat(1200);
+    const longRes = shouldConfirmQuickDelete({
+        quote: longText,
+        rawText: longText,
+        rawStart: 0,
+        rawEnd: longText.length,
+        settings: { enabled: true, confirmDeleteMode: 'threshold', confirmDeleteThreshold: 2000 },
+    });
+    assert.equal(longRes.longRisk, true);
+    assert.equal(longRes.reasons.some(r => r.includes('约一屏以上')), true);
+});
+
+test('computeQuickEditReplacement：删除、替换、前插、后插与空输入拦截', () => {
+    assert.deepEqual(computeQuickEditReplacement('旧词', 'delete', ''), { ok: true, mode: 'quick_delete', replacement: '' });
+    assert.deepEqual(computeQuickEditReplacement('旧词', 'replace', '新词'), { ok: true, mode: 'quick_replace', replacement: '新词' });
+    assert.equal(computeQuickEditReplacement('旧词', 'replace', '').ok, false);
+    assert.deepEqual(computeQuickEditReplacement('句中', 'insert_before', '前缀'), { ok: true, mode: 'quick_insert_before', replacement: '前缀句中' });
+    assert.deepEqual(computeQuickEditReplacement('句中', 'insert_after', '后缀'), { ok: true, mode: 'quick_insert_after', replacement: '句中后缀' });
+    assert.equal(computeQuickEditReplacement('句中', 'insert_after', '').ok, false);
+    assert.equal(computeQuickEditReplacement('句中', 'unknown', 'x').ok, false);
+});
+
+test('commitQuickEdit：原地连续前插/替换/删除隔离备选、支持重载后多步撤销、拦 display_text 与保存失败回滚', async () => {
+    const storage = memoryStorage();
+    const ctrl = createLocalRewriteController({ storage });
+    const orig = '第一句。多余的废话在这里。最后一句。';
+    const otherSwipe = '另一条备选，不能受任何影响。';
+    const chat = [
+        { is_user: true, mes: '你好' },
+        { is_user: false, swipe_id: 0, mes: orig, swipes: [orig, otherSwipe] },
+    ];
+    let rendered = 0;
+
+    // 1. display_text 存在时拒绝盲改原文
+    const dtChat = [{}, { is_user: false, swipe_id: 0, mes: orig, swipes: [orig], extra: { display_text: '插件缓存文本' } }];
+    const dtAnchor = createAnchor({ scope: 'c1', mesId: 1, swipeId: 0, rawText: orig, rawStart: 4, rawEnd: 9 });
+    const dtRes = await ctrl.commitQuickEdit({
+        currentScope: 'c1',
+        chat: dtChat,
+        mesId: 1,
+        swipeId: 0,
+        anchor: dtAnchor,
+        action: 'delete',
+        saveChat: async () => {},
+    });
+    assert.equal(dtRes.ok, false);
+    assert.equal(dtRes.code, 'DISPLAY_TEXT_PRESENT');
+    assert.equal(dtChat[1].mes, orig);
+
+    // 2. 连续 3 次修改：后插 -> 替换 -> 删除
+    const a1 = createAnchor({ scope: 'c1', mesId: 1, swipeId: 0, rawText: chat[1].mes, rawStart: 0, rawEnd: 4 });
+    const r1 = await ctrl.commitQuickEdit({
+        currentScope: 'c1',
+        chat,
+        mesId: 1,
+        swipeId: 0,
+        anchor: a1,
+        action: 'insert_after',
+        inputText: '（轻声）',
+        saveChat: async () => {},
+        updateMessageBlock: () => { rendered += 1; },
+    });
+    assert.equal(r1.ok, true);
+    assert.equal(chat[1].mes, '第一句。（轻声）多余的废话在这里。最后一句。');
+
+    const s2Idx = chat[1].mes.indexOf('多余');
+    const a2 = createAnchor({ scope: 'c1', mesId: 1, swipeId: 0, rawText: chat[1].mes, rawStart: s2Idx, rawEnd: s2Idx + 2 });
+    const r2 = await ctrl.commitQuickEdit({
+        currentScope: 'c1',
+        chat,
+        mesId: 1,
+        swipeId: 0,
+        anchor: a2,
+        action: 'replace',
+        inputText: '冗长',
+        saveChat: async () => {},
+        updateMessageBlock: () => { rendered += 1; },
+    });
+    assert.equal(r2.ok, true);
+    assert.equal(chat[1].mes, '第一句。（轻声）冗长的废话在这里。最后一句。');
+
+    const s3Idx = chat[1].mes.indexOf('冗长的废话在这里。');
+    const a3 = createAnchor({ scope: 'c1', mesId: 1, swipeId: 0, rawText: chat[1].mes, rawStart: s3Idx, rawEnd: s3Idx + 9 });
+    const r3 = await ctrl.commitQuickEdit({
+        currentScope: 'c1',
+        chat,
+        mesId: 1,
+        swipeId: 0,
+        anchor: a3,
+        action: 'delete',
+        saveChat: async () => {},
+        updateMessageBlock: () => { rendered += 1; },
+    });
+    assert.equal(r3.ok, true);
+    assert.equal(chat[1].mes, '第一句。（轻声）最后一句。');
+    assert.equal(chat[1].swipes[0], chat[1].mes);
+    assert.equal(chat[1].swipes[1], otherSwipe);
+    assert.equal(rendered, 3);
+
+    // 3. 保存失败自动回滚
+    const beforeFail = chat[1].mes;
+    const failAnchor = createAnchor({ scope: 'c1', mesId: 1, swipeId: 0, rawText: beforeFail, rawStart: 0, rawEnd: 4 });
+    const failRes = await ctrl.commitQuickEdit({
+        currentScope: 'c1',
+        chat,
+        mesId: 1,
+        swipeId: 0,
+        anchor: failAnchor,
+        action: 'delete',
+        saveChat: async () => { throw new Error('磁盘只读'); },
+        updateMessageBlock: () => { rendered += 1; },
+    });
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.code, 'SAVE_FAILED');
+    assert.equal(chat[1].mes, beforeFail);
+    assert.equal(chat[1].swipes[0], beforeFail);
+
+    // 4. 模拟刷新后按逆序撤销 3 笔已应用修改，逐字还原至 orig
+    const reloaded = createLocalRewriteController({ storage });
+    for (const id of [r3.historyRecord.id, r2.historyRecord.id, r1.historyRecord.id]) {
+        const u = await reloaded.undoHistory(id, {
+            currentScope: 'c1',
+            chat,
+            saveChat: async () => {},
+            updateMessageBlock: () => { rendered += 1; },
+        });
+        assert.equal(u.ok, true);
+    }
+    assert.equal(chat[1].mes, orig);
+    assert.equal(chat[1].swipes[0], orig);
+    assert.equal(chat[1].swipes[1], otherSwipe);
 });

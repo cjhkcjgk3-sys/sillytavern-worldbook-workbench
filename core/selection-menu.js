@@ -102,19 +102,31 @@ export function createSelectionMenuService({ getContext }) {
         targetX = Math.max(offsetLeft + 8, Math.min(offsetLeft + vw - bw - 8, targetX));
 
         // On touch devices, native OS copy menu usually opens above the selection; place ours below selection to avoid blocking native Copy!
+        const formRect = typeof document !== 'undefined'
+            ? document.querySelector('#form_sheld')?.getBoundingClientRect?.()
+            : null;
+        const bottomEdge = (formRect && formRect.height > 0 && formRect.top > offsetTop + 80 && formRect.top < offsetTop + vh)
+            ? formRect.top
+            : offsetTop + vh;
+        const isTallSelection = Boolean(
+            rect && (
+                rect.height > vh * 0.55
+                || (rect.top < offsetTop + 60 && rect.bottom > bottomEdge - 20)
+            ),
+        );
         const preferBelow = lastPointerType === 'touch' || (rect && rect.top < bh + 56);
         let targetY;
-        if (!rect || (rect.width === 0 && rect.height === 0)) {
-            targetY = offsetTop + vh - bh - 72;
+        if (!rect || (rect.width === 0 && rect.height === 0) || isTallSelection) {
+            targetY = Math.max(offsetTop + 8, bottomEdge - bh - 10);
         } else if (preferBelow) {
             targetY = rect.bottom + 10;
-            if (targetY + bh > offsetTop + vh - 10) {
+            if (targetY + bh > bottomEdge - 8) {
                 targetY = Math.max(offsetTop + 8, rect.top - bh - 10);
             }
         } else {
             targetY = rect.top - bh - 10;
             if (targetY < offsetTop + 8) {
-                targetY = Math.min(offsetTop + vh - bh - 10, rect.bottom + 10);
+                targetY = Math.min(bottomEdge - bh - 8, rect.bottom + 10);
             }
         }
 

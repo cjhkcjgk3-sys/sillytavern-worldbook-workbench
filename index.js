@@ -11,7 +11,7 @@ import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.10.3';
+const PLUGIN_VERSION = '0.10.4';
 // 0.9.5 UI：模块入口副标题，仅用于展示，不参与模块逻辑。
 const TAB_HINTS = {
     worldbook_editor: '聊天改书',
@@ -267,7 +267,7 @@ function createKernelInstance() {
         id: 'local_rewrite',
         title: '局部改写与重抽',
         tabLabel: '局部改写',
-        description: '从选区或审校列表发起局部重写、润色、扩写、重写到正文末尾及带要求重生成，支持编号校验、原文备份与刷新后撤销。',
+        description: '从选区或审校列表发起局部重写、润色、扩写、重写到正文末尾及带要求重生成，支持编号校验、原文备份与刷新后撤销；另含可独立启停的「选区快删快改」原地删改/插入与自定义字数删除确认。',
         defaultEnabled: false,
         load: () => import('./modules/local-rewrite/index.js'),
     });

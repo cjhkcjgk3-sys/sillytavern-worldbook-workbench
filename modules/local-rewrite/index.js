@@ -4,9 +4,15 @@ import {
     computeDiffPreview,
     CONTEXT_SCOPES,
     createLocalRewriteController,
+    QUICK_EDIT_LABELS,
     REQ_PROMPT_KEY,
     REWRITE_MODES,
+    shouldConfirmQuickDelete,
 } from './core.js';
+
+function modeLabel(mode) {
+    return QUICK_EDIT_LABELS[mode] ?? REWRITE_MODES[mode]?.label ?? mode;
+}
 
 function el(tag, text, className) {
     const node = document.createElement(tag);
@@ -40,6 +46,10 @@ export async function mount(modCtx) {
     let inFlightAbort = null;
     let regenMenuEntry = null;
     let regenModal = null;
+    let quickModal = null;
+    let quickModalKeyHandler = null;
+    let undoToast = null;
+    let undoToastTimer = null;
 
     const controller = createLocalRewriteController({
         storage,
@@ -61,6 +71,328 @@ export async function mount(modCtx) {
         if (c?.eventSource?.emit && c?.eventTypes?.MESSAGE_UPDATED) {
             void c.eventSource.emit(c.eventTypes.MESSAGE_UPDATED, mesId);
         }
+    }
+
+    function updateBlockPreservingScroll(mesId, message, opts = { rerenderMessage: true }) {
+        const chatEl = hasDom ? document.querySelector('#chat') : null;
+        const prevTop = chatEl ? chatEl.scrollTop : null;
+        ctx()?.updateMessageBlock?.(mesId, message, opts);
+        if (chatEl && prevTop !== null) {
+            const restore = () => {
+                const maxTop = Math.max(0, chatEl.scrollHeight - chatEl.clientHeight);
+                chatEl.scrollTop = Math.min(prevTop, maxTop);
+            };
+            restore();
+            if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(restore);
+            }
+        }
+    }
+
+    function closeQuickModal() {
+        if (quickModalKeyHandler && hasDom) {
+            document.removeEventListener('keydown', quickModalKeyHandler, true);
+            quickModalKeyHandler = null;
+        }
+        quickModal?.remove();
+        quickModal = null;
+    }
+
+    function clearUndoToast() {
+        if (undoToastTimer !== null) {
+            globalThis.clearTimeout(undoToastTimer);
+            undoToastTimer = null;
+        }
+        undoToast?.remove();
+        undoToast = null;
+    }
+
+    function showQuickToast(message, { undoHistoryId = null, tone = 'info', durationMs = 8000 } = {}) {
+        if (!hasDom) return;
+        clearUndoToast();
+        const toast = el('div', undefined, 'wbw-lr-qe-toast');
+        toast.dataset.tone = tone;
+        toast.setAttribute('role', 'status');
+        toast.append(el('span', message));
+        if (undoHistoryId) {
+            const undoBtn = el('button', '↶ 撤销', 'menu_button');
+            undoBtn.type = 'button';
+            undoBtn.dataset.lrToastUndo = undoHistoryId;
+            undoBtn.addEventListener('click', async () => {
+                clearUndoToast();
+                const res = await controller.undoHistory(undoHistoryId, {
+                    currentScope: scopeOf(ctx()),
+                    chat: ctx()?.chat ?? [],
+                    saveChat: ctx()?.saveChat ? () => ctx().saveChat() : null,
+                    updateMessageBlock: updateBlockPreservingScroll,
+                    onAfterSuccess: ({ mesId }) => notifyFloorRefreshed(mesId),
+                });
+                if (res.ok) {
+                    setNotice(`已撤销 #${res.historyRecord.mesId} 楼的选区修改并恢复原文。`);
+                    showQuickToast(`已撤销 #${res.historyRecord.mesId} 楼修改，原文已恢复。`, { durationMs: 3600 });
+                } else {
+                    setNotice(res.error);
+                    showQuickToast(res.error, { tone: 'warn', durationMs: 5000 });
+                }
+            });
+            toast.append(undoBtn);
+        }
+        const closeBtn = el('button', '×', 'menu_button');
+        closeBtn.type = 'button';
+        closeBtn.setAttribute('aria-label', '关闭提示');
+        closeBtn.addEventListener('click', clearUndoToast);
+        toast.append(closeBtn);
+
+        const formRect = document.querySelector('#form_sheld')?.getBoundingClientRect?.();
+        const vh = window.visualViewport?.height || window.innerHeight || 640;
+        if (formRect && formRect.height > 0 && formRect.top > 80 && formRect.top < vh) {
+            toast.style.bottom = `${Math.max(12, Math.round(vh - formRect.top + 10))}px`;
+        }
+        document.body.appendChild(toast);
+        undoToast = toast;
+        if (durationMs > 0) {
+            undoToastTimer = globalThis.setTimeout(clearUndoToast, durationMs);
+        }
+    }
+
+    function resolveQuickAnchor(snap) {
+        const c = ctx();
+        const msg = c?.chat?.[snap.mesId];
+        if (typeof msg?.extra?.display_text === 'string' && msg.extra.display_text.length > 0) {
+            const err = '该楼层存在插件缓存的 display_text 显示副本，原地修改原文可能不会同步显示，请使用原生编辑检查。';
+            setNotice(err);
+            showQuickToast(err, { tone: 'warn', durationMs: 5500 });
+            return null;
+        }
+        const located = locateSelectionInRaw({
+            rawText: snap.rawText,
+            selectedText: snap.selectedText,
+            domPrefix: snap.domPrefix,
+            domSuffix: snap.domSuffix,
+            domOccurrenceOneBased: snap.domOccurrenceOneBased,
+        });
+        if (!located.ok) {
+            const err = located.reason === 'ambiguous'
+                ? '所选词句在本楼存在多处相同上下文，请多选前后几个字再操作，避免误删。'
+                : '无法唯一定位到原始消息（可能跨了 HTML/正则渲染或表格），请缩小选区或使用原生编辑。';
+            setNotice(err);
+            showQuickToast(err, { tone: 'warn', durationMs: 5000 });
+            return null;
+        }
+        const anchor = createAnchor({
+            scope: snap.scope,
+            mesId: snap.mesId,
+            swipeId: snap.swipeId,
+            rawText: snap.rawText,
+            rawStart: located.rawStart,
+            rawEnd: located.rawEnd,
+            contextRadius: 36,
+        });
+        return {
+            anchor,
+            rawText: snap.rawText,
+            mesId: snap.mesId,
+            swipeId: snap.swipeId,
+            scope: snap.scope,
+        };
+    }
+
+    function buildQuickContextPreview(anchor, { isDelete = false } = {}) {
+        const box = el('div', undefined, 'wbw-lr-qe-context');
+        const left = anchor.prefix.slice(-24);
+        const right = anchor.suffix.slice(0, 24);
+        if (left) box.append(el('span', `…${left}`, 'wbw-lr-qe-ctx-dim'));
+        box.append(el(isDelete ? 'del' : 'mark', anchor.quote, 'wbw-lr-qe-target'));
+        if (right) box.append(el('span', `${right}…`, 'wbw-lr-qe-ctx-dim'));
+        return box;
+    }
+
+    async function executeQuickEdit(resolved, action, inputText = '') {
+        const c = ctx();
+        const res = await controller.commitQuickEdit({
+            currentScope: scopeOf(c),
+            chat: c?.chat ?? [],
+            mesId: resolved.mesId,
+            swipeId: resolved.swipeId,
+            anchor: resolved.anchor,
+            action,
+            inputText,
+            saveChat: c?.saveChat ? () => c.saveChat() : null,
+            updateMessageBlock: updateBlockPreservingScroll,
+            onAfterSuccess: ({ mesId }) => notifyFloorRefreshed(mesId),
+        });
+        if (!res.ok) {
+            setNotice(res.error);
+            showQuickToast(res.error, { tone: 'warn', durationMs: 5500 });
+            return res;
+        }
+        try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
+        modCtx.track?.(`quick_${action}`);
+        const summary = action === 'delete'
+            ? `已删除 #${resolved.mesId} 楼 ${resolved.anchor.quote.length} 字`
+            : action === 'replace'
+                ? `已替换 #${resolved.mesId} 楼选区`
+                : action === 'insert_before'
+                    ? `已在 #${resolved.mesId} 楼选区前插入 ${inputText.length} 字`
+                    : `已在 #${resolved.mesId} 楼选区后插入 ${inputText.length} 字`;
+        setNotice(`${summary}，原文已备份，可随时撤销。`);
+        showQuickToast(summary, { undoHistoryId: res.historyRecord.id, durationMs: 8000 });
+        return res;
+    }
+
+    function openQuickDeleteConfirm(resolved, check) {
+        if (!hasDom) return;
+        closeQuickModal();
+        const overlay = el('div', undefined, 'wbw-lr-modal-backdrop');
+        const box = el('div', undefined, 'wbw-lr-modal');
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-label', '确认删除选中内容');
+
+        const head = el('div', undefined, 'wbw-module-row-head');
+        const xBtn = el('button', '×', 'menu_button');
+        xBtn.type = 'button';
+        xBtn.addEventListener('click', closeQuickModal);
+        head.append(el('strong', `确认删除（#${resolved.mesId} 楼 · 共 ${check.charCount} 字）`), xBtn);
+        box.append(head);
+
+        if (check.reasons.length) {
+            box.append(el('div', check.reasons.join('；'), 'wbw-lr-qe-warn'));
+        }
+        box.append(
+            el('small', '将精准删除下方红色划线部分，保留其余原文与备选：', 'wbw-muted-text'),
+            buildQuickContextPreview(resolved.anchor, { isDelete: true }),
+        );
+
+        const actions = el('div', undefined, 'wbw-actions');
+        const confirmBtn = el('button', `确认删除（${check.charCount} 字）`, 'menu_button wbw-lr-qe-danger');
+        confirmBtn.type = 'button';
+        confirmBtn.dataset.lrQdConfirm = '';
+        confirmBtn.addEventListener('click', async () => {
+            confirmBtn.disabled = true;
+            closeQuickModal();
+            await executeQuickEdit(resolved, 'delete', '');
+        });
+        const toEditBtn = el('button', '改为原地编辑…', 'menu_button');
+        toEditBtn.type = 'button';
+        toEditBtn.addEventListener('click', () => {
+            openQuickEditModal(resolved);
+        });
+        const cancelBtn = el('button', '取消', 'menu_button');
+        cancelBtn.type = 'button';
+        cancelBtn.dataset.lrQdCancel = '';
+        cancelBtn.addEventListener('click', closeQuickModal);
+        actions.append(confirmBtn, toEditBtn, cancelBtn);
+        box.append(actions);
+
+        overlay.append(box);
+        overlay.addEventListener('click', e => { if (e.target === overlay) closeQuickModal(); });
+        quickModalKeyHandler = e => { if (e.key === 'Escape') closeQuickModal(); };
+        document.addEventListener('keydown', quickModalKeyHandler, true);
+        document.body.appendChild(overlay);
+        quickModal = overlay;
+    }
+
+    function openQuickEditModal(resolved) {
+        if (!hasDom) return;
+        closeQuickModal();
+        const overlay = el('div', undefined, 'wbw-lr-modal-backdrop');
+        const box = el('div', undefined, 'wbw-lr-modal');
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-label', '原地修改或插入');
+
+        const head = el('div', undefined, 'wbw-module-row-head');
+        const xBtn = el('button', '×', 'menu_button');
+        xBtn.type = 'button';
+        xBtn.addEventListener('click', closeQuickModal);
+        head.append(el('strong', `原地修改 / 插入（#${resolved.mesId} 楼 · 选中 ${resolved.anchor.quote.length} 字）`), xBtn);
+        box.append(head, buildQuickContextPreview(resolved.anchor, { isDelete: false }));
+
+        let currentAction = 'replace';
+        const drafts = { replace: resolved.anchor.quote, insert: '' };
+        const tabs = el('div', undefined, 'wbw-lr-qe-tabs');
+        const modeDefs = [
+            { id: 'replace', label: '替换选区' },
+            { id: 'insert_before', label: '前面插入' },
+            { id: 'insert_after', label: '后面插入' },
+        ];
+        const ta = document.createElement('textarea');
+        ta.className = 'text_pole';
+        ta.rows = Math.min(7, Math.max(3, Math.ceil(resolved.anchor.quote.length / 36)));
+        ta.dataset.lrQeInput = '';
+        const errNode = el('small', '', 'wbw-lr-error-banner');
+        errNode.hidden = true;
+
+        function syncModeUI() {
+            for (const btn of tabs.querySelectorAll('button')) {
+                btn.dataset.active = String(btn.dataset.qeMode === currentAction);
+            }
+            if (currentAction === 'replace') {
+                ta.value = drafts.replace;
+                ta.placeholder = '输入替换后的内容（如需彻底删除请返回点「删」）…';
+            } else {
+                ta.value = drafts.insert;
+                ta.placeholder = currentAction === 'insert_before'
+                    ? '输入要插入到所选文字前面的内容…'
+                    : '输入要插入到所选文字后面的内容…';
+            }
+            errNode.hidden = true;
+        }
+
+        ta.addEventListener('input', () => {
+            if (currentAction === 'replace') drafts.replace = ta.value;
+            else drafts.insert = ta.value;
+        });
+
+        for (const m of modeDefs) {
+            const b = el('button', m.label, 'menu_button');
+            b.type = 'button';
+            b.dataset.qeMode = m.id;
+            b.addEventListener('click', () => {
+                if (currentAction === 'replace') drafts.replace = ta.value;
+                else drafts.insert = ta.value;
+                currentAction = m.id;
+                syncModeUI();
+                ta.focus();
+            });
+            tabs.append(b);
+        }
+        syncModeUI();
+
+        const actions = el('div', undefined, 'wbw-actions');
+        const saveBtn = el('button', '保存并留在原地', 'menu_button');
+        saveBtn.type = 'button';
+        saveBtn.dataset.lrQeSave = '';
+        saveBtn.addEventListener('click', async () => {
+            const value = ta.value;
+            if (currentAction === 'replace' && value === resolved.anchor.quote) {
+                errNode.textContent = '内容与原选区一致，未做修改。';
+                errNode.hidden = false;
+                return;
+            }
+            if (!value.length) {
+                errNode.textContent = currentAction === 'replace'
+                    ? '替换内容为空；如需删掉选中内容，请点选区「删」。'
+                    : '请输入要插入的内容。';
+                errNode.hidden = false;
+                return;
+            }
+            saveBtn.disabled = true;
+            closeQuickModal();
+            await executeQuickEdit(resolved, currentAction, value);
+        });
+        const cancelBtn = el('button', '取消', 'menu_button');
+        cancelBtn.type = 'button';
+        cancelBtn.addEventListener('click', closeQuickModal);
+        actions.append(saveBtn, cancelBtn);
+
+        box.append(tabs, ta, errNode, actions);
+        overlay.append(box);
+        overlay.addEventListener('click', e => { if (e.target === overlay) closeQuickModal(); });
+        quickModalKeyHandler = e => { if (e.key === 'Escape') closeQuickModal(); };
+        document.addEventListener('keydown', quickModalKeyHandler, true);
+        document.body.appendChild(overlay);
+        quickModal = overlay;
+        ta.focus?.();
     }
 
     async function requestModelRewrite(proposal, singleItemId = null) {
@@ -435,6 +767,71 @@ export async function mount(modCtx) {
         topCard.append(stNode);
         panel.append(topCard);
 
+        // Independent Quick-Edit / Quick-Delete settings card
+        const qe = controller.state.quickEdit;
+        const qeCard = el('div', undefined, 'wbw-card wbw-lr-qe-card');
+        const qeHead = el('div', undefined, 'wbw-module-row-head');
+        const qeLbl = el('label', undefined, 'checkbox_label');
+        const qeChk = document.createElement('input');
+        qeChk.type = 'checkbox';
+        qeChk.checked = qe.enabled;
+        qeChk.dataset.lrQeEnabled = '';
+        qeChk.addEventListener('change', () => {
+            controller.updateQuickEditSettings({ enabled: qeChk.checked });
+            selectionMenu?.refresh?.();
+            setNotice(qeChk.checked
+                ? '已启用「选区快删快改」：选中聊天正文后浮条会增加「删」与「改/插」。'
+                : '已停用「选区快删快改」。');
+        });
+        qeLbl.append(qeChk, el('strong', '选区快删快改（原地精修，独立开关）'));
+        const qeBadge = el('span', qe.enabled ? '✓ 已启用' : '○ 已停用', 'wbw-badge');
+        qeBadge.dataset.tone = qe.enabled ? 'ok' : 'muted';
+        qeHead.append(qeLbl, qeBadge);
+        qeCard.append(
+            qeHead,
+            el('small', '阅读长回复时直接选中词句（最多约一屏），原地完成删除、替换或前/后插入，无需拉回消息开头点编辑；操作后会保持当前阅读位置并写入下方历史，可多步撤销。', 'wbw-muted-text'),
+        );
+
+        const qeGrid = el('div', undefined, 'wbw-lr-grid-2');
+        const qeModeSel = document.createElement('select');
+        qeModeSel.className = 'text_pole';
+        qeModeSel.dataset.lrQeMode = '';
+        qeModeSel.add(new Option('每次删除都弹确认（推荐防误删）', 'always', qe.confirmDeleteMode === 'always', qe.confirmDeleteMode === 'always'));
+        qeModeSel.add(new Option('超过指定字数才弹确认（短句直删+可撤）', 'threshold', qe.confirmDeleteMode === 'threshold', qe.confirmDeleteMode === 'threshold'));
+        qeModeSel.addEventListener('change', () => {
+            controller.updateQuickEditSettings({ confirmDeleteMode: qeModeSel.value });
+        });
+        const qeModeLbl = el('label', '删除确认方式');
+        qeModeLbl.append(qeModeSel);
+
+        const qeThrInp = document.createElement('input');
+        qeThrInp.type = 'number';
+        qeThrInp.min = '1';
+        qeThrInp.max = '5000';
+        qeThrInp.step = '1';
+        qeThrInp.className = 'text_pole';
+        qeThrInp.dataset.lrQeThreshold = '';
+        qeThrInp.value = String(qe.confirmDeleteThreshold);
+        qeThrInp.addEventListener('change', () => {
+            const updated = controller.updateQuickEditSettings({ confirmDeleteThreshold: qeThrInp.value });
+            qeThrInp.value = String(updated.confirmDeleteThreshold);
+        });
+        const qeThrLbl = el('label', '超过多少字弹确认（1–5000 字）');
+        qeThrLbl.append(qeThrInp);
+
+        qeGrid.append(qeModeLbl, qeThrLbl);
+        qeCard.append(
+            qeGrid,
+            el(
+                'small',
+                qe.confirmDeleteMode === 'always'
+                    ? `当前生效：无论字数多少，点「删」都会先弹确认框（你预设的阈值 ${qe.confirmDeleteThreshold} 字会在切换到「超过指定字数」模式时立即生效）。`
+                    : `当前生效：≤ ${qe.confirmDeleteThreshold} 字直接删除并弹 8 秒撤销浮条；> ${qe.confirmDeleteThreshold} 字或选区含 HTML/代码块标签时弹确认框。`,
+                'wbw-muted-text',
+            ),
+        );
+        panel.append(qeCard);
+
         // Active Proposal Section
         const prop = controller.activeProposal;
         const propCard = el('div', undefined, 'wbw-card');
@@ -639,7 +1036,7 @@ export async function mount(modCtx) {
                 const sum = el('summary');
                 const b = el('span', rec.status === 'applied' ? '✓ 已应用' : rec.status === 'undone' ? '↶ 已撤销' : '⚠ 保存失败（已回滚）', 'wbw-badge');
                 b.dataset.tone = rec.status === 'applied' ? 'ok' : (rec.status === 'undone' ? 'muted' : 'danger');
-                sum.append(b, el('span', `#${rec.mesId} 楼 · 备选 ${rec.swipeId + 1} · ${REWRITE_MODES[rec.mode]?.label ?? rec.mode}（${rec.acceptedCount} 处）`));
+                sum.append(b, el('span', `#${rec.mesId} 楼 · 备选 ${rec.swipeId + 1} · ${modeLabel(rec.mode)}（${rec.acceptedCount} 处）`));
                 d.append(sum);
                 d.append(
                     el('small', '修改前完整备份：', 'wbw-muted-text'),
@@ -670,22 +1067,60 @@ export async function mount(modCtx) {
     // Wire selection menu
     selectionMenu?.registerProvider?.(
         modCtx.id,
-        () => [
-            {
-                id: 'local_rewrite',
-                label: '局部改写',
-                tone: 'info',
-                title: '对所选正文发起局部重写、润色、扩写、精简或手动替换（支持多处批量编号改写）',
-                onSelect: snap => stageSelection(snap, 'rewrite'),
-            },
-            {
-                id: 'rewrite_to_end',
-                label: '重写到正文末尾',
-                tone: 'info',
-                title: '从所选位置重写到本楼正文结尾，自动保留末尾表格、备注与摘要',
-                onSelect: snap => stageSelection(snap, 'to_body_end'),
-            },
-        ],
+        () => {
+            const items = [];
+            if (controller.state.quickEdit?.enabled) {
+                items.push(
+                    {
+                        id: 'quick_delete',
+                        label: '删',
+                        tone: 'warn',
+                        title: '原地精准删除所选文字（保持阅读位置，支持撤销）',
+                        onSelect: async (snap) => {
+                            const resolved = resolveQuickAnchor(snap);
+                            if (!resolved) return;
+                            const check = shouldConfirmQuickDelete({
+                                quote: resolved.anchor.quote,
+                                rawText: resolved.rawText,
+                                rawStart: resolved.anchor.rawStart,
+                                rawEnd: resolved.anchor.rawEnd,
+                                settings: controller.state.quickEdit,
+                            });
+                            if (check.confirm) openQuickDeleteConfirm(resolved, check);
+                            else await executeQuickEdit(resolved, 'delete', '');
+                        },
+                    },
+                    {
+                        id: 'quick_edit',
+                        label: '改/插',
+                        tone: 'ok',
+                        title: '不进入整楼编辑，原地替换或在选区前后插入内容',
+                        onSelect: (snap) => {
+                            const resolved = resolveQuickAnchor(snap);
+                            if (!resolved) return;
+                            openQuickEditModal(resolved);
+                        },
+                    },
+                );
+            }
+            items.push(
+                {
+                    id: 'local_rewrite',
+                    label: '局部改写',
+                    tone: 'info',
+                    title: '对所选正文发起局部重写、润色、扩写、精简或手动替换（支持多处批量编号改写）',
+                    onSelect: snap => stageSelection(snap, 'rewrite'),
+                },
+                {
+                    id: 'rewrite_to_end',
+                    label: '重写到正文末尾',
+                    tone: 'info',
+                    title: '从所选位置重写到本楼正文结尾，自动保留末尾表格、备注与摘要',
+                    onSelect: snap => stageSelection(snap, 'to_body_end'),
+                },
+            );
+            return items;
+        },
         modCtx.signal,
     );
 
@@ -738,7 +1173,7 @@ export async function mount(modCtx) {
                     const box = el('div', undefined, 'wbw-lr-floor-box');
                     for (const rec of applied) {
                         const row = el('div', undefined, 'wbw-module-row-head');
-                        row.append(el('small', `${REWRITE_MODES[rec.mode]?.label ?? rec.mode} · ${rec.acceptedCount} 处已写入`));
+                        row.append(el('small', `${modeLabel(rec.mode)} · ${rec.acceptedCount} 处已写入`));
                         const uBtn = el('button', '↶ 撤销还原', 'menu_button');
                         uBtn.type = 'button';
                         uBtn.addEventListener('click', async () => {
@@ -813,6 +1248,8 @@ export async function mount(modCtx) {
         inFlightAbort?.abort();
         inFlightAbort = null;
         closeRegenModal();
+        closeQuickModal();
+        clearUndoToast();
         regenMenuEntry?.remove();
         regenMenuEntry = null;
         try {

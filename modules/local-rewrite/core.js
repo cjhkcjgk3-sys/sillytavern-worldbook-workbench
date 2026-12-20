@@ -25,6 +25,90 @@ export const CONTEXT_SCOPES = Object.freeze({
     related_context: { id: 'related_context', label: '相关完整上下文（前两楼正文 + 本楼正文）' },
 });
 
+export const QUICK_EDIT_LABELS = Object.freeze({
+    quick_delete: '选区快删',
+    quick_replace: '选区快改',
+    quick_insert_before: '选区前插',
+    quick_insert_after: '选区后插',
+});
+
+export const DEFAULT_QUICK_EDIT_SETTINGS = Object.freeze({
+    enabled: false,
+    confirmDeleteMode: 'always', // 'always' | 'threshold'
+    confirmDeleteThreshold: 200,
+});
+
+export function normalizeQuickEditSettings(raw = {}) {
+    const num = Math.trunc(Number(raw?.confirmDeleteThreshold));
+    const threshold = Number.isFinite(num) && num >= 1 ? Math.min(5000, num) : DEFAULT_QUICK_EDIT_SETTINGS.confirmDeleteThreshold;
+    return {
+        enabled: Boolean(raw?.enabled),
+        confirmDeleteMode: raw?.confirmDeleteMode === 'threshold' ? 'threshold' : 'always',
+        confirmDeleteThreshold: threshold,
+    };
+}
+
+export function detectMarkupBoundaryRisk(rawText, rawStart, rawEnd) {
+    const text = typeof rawText === 'string' ? rawText : '';
+    const quote = text.slice(rawStart, rawEnd);
+    if (/<\/?[a-zA-Z][^>]*>?|```/.test(quote) || quote.includes('<') || quote.includes('>')) {
+        return true;
+    }
+    const before = text.slice(Math.max(0, rawStart - 80), rawStart);
+    const after = text.slice(rawEnd, Math.min(text.length, rawEnd + 80));
+    const unclosedTagBefore = before.lastIndexOf('<') > before.lastIndexOf('>');
+    const unclosedTagAfter = after.indexOf('>') >= 0 && (after.indexOf('<') === -1 || after.indexOf('>') < after.indexOf('<'));
+    return unclosedTagBefore && unclosedTagAfter;
+}
+
+export function shouldConfirmQuickDelete({ quote = '', rawText = '', rawStart = 0, rawEnd = 0, settings = {} }) {
+    const normalized = normalizeQuickEditSettings(settings);
+    const charCount = String(quote).length;
+    const tagRisk = detectMarkupBoundaryRisk(rawText, rawStart, rawEnd);
+    const longRisk = charCount >= 1200;
+    const reasons = [];
+    let confirm = false;
+
+    if (normalized.confirmDeleteMode === 'always') {
+        confirm = true;
+        reasons.push('已开启「每次删除都弹确认」');
+    } else {
+        if (charCount > normalized.confirmDeleteThreshold) {
+            confirm = true;
+            reasons.push(`所选内容共 ${charCount} 字，超过自定义确认阈值（${normalized.confirmDeleteThreshold} 字）`);
+        }
+        if (tagRisk) {
+            confirm = true;
+            reasons.push('选区包含或紧邻 HTML/代码块标签，请核对后再删');
+        }
+    }
+    if (longRisk) {
+        reasons.push(`本次选区较长（${charCount} 字，约一屏以上），请仔细核对`);
+    }
+    return { confirm, reasons, charCount, tagRisk, longRisk };
+}
+
+export function computeQuickEditReplacement(quote, action, inputText = '') {
+    const src = String(quote ?? '');
+    const inp = String(inputText ?? '');
+    if (action === 'delete') return { ok: true, mode: 'quick_delete', replacement: '' };
+    if (action === 'replace') {
+        if (!inp.length) {
+            return { ok: false, error: '替换内容为空；如需删掉选中内容，请使用「删除」功能。' };
+        }
+        return { ok: true, mode: 'quick_replace', replacement: inp };
+    }
+    if (action === 'insert_before') {
+        if (!inp.length) return { ok: false, error: '请输入要插入的内容。' };
+        return { ok: true, mode: 'quick_insert_before', replacement: `${inp}${src}` };
+    }
+    if (action === 'insert_after') {
+        if (!inp.length) return { ok: false, error: '请输入要插入的内容。' };
+        return { ok: true, mode: 'quick_insert_after', replacement: `${src}${inp}` };
+    }
+    return { ok: false, error: '不支持的选区操作类型。' };
+}
+
 function makeId(prefix = 'rw') {
     return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -320,6 +404,7 @@ function emptyStoreState() {
         history: [], // persisted across reload for undo & failed-save recovery
         savedRequirements: [], // favorite prompt snippets for Regenerate-with-Requirements
         bodyRules: normalizeBodyRules(),
+        quickEdit: normalizeQuickEditSettings(),
     };
 }
 
@@ -343,10 +428,17 @@ export function createLocalRewriteController({ storage = null, onChange = null }
                 history: Array.isArray(parsed.history) ? parsed.history : [],
                 savedRequirements: Array.isArray(parsed.savedRequirements) ? parsed.savedRequirements : [],
                 bodyRules: normalizeBodyRules(parsed.bodyRules || {}),
+                quickEdit: normalizeQuickEditSettings(parsed.quickEdit || {}),
             };
         } catch {
             return emptyStoreState();
         }
+    }
+
+    function updateQuickEditSettings(patch = {}) {
+        state.quickEdit = normalizeQuickEditSettings({ ...state.quickEdit, ...patch });
+        persist();
+        return state.quickEdit;
     }
 
     function persist() {
@@ -626,6 +718,117 @@ export function createLocalRewriteController({ storage = null, onChange = null }
         return { ok: true, restoredRaw: rec.beforeRaw, historyRecord: rec };
     }
 
+    /**
+     * Apply a direct inline quick-edit/delete/insert on a single anchored selection
+     * while preserving swipe isolation, history backup, undoability, and save-failure rollback.
+     */
+    async function commitQuickEdit({
+        currentScope,
+        chat,
+        mesId,
+        swipeId,
+        anchor,
+        action,
+        inputText = '',
+        saveChat,
+        updateMessageBlock,
+        onAfterSuccess = null,
+    }) {
+        if (!anchor || anchor.scope !== String(currentScope ?? '')) {
+            return { ok: false, code: 'CHAT_SWITCHED', error: '当前已切换聊天，已阻止跨聊天修改。' };
+        }
+        const message = chat?.[mesId];
+        if (!message || typeof message.mes !== 'string') {
+            return { ok: false, code: 'FLOOR_MISSING', error: '目标楼层不存在或已被删除，已阻止修改。' };
+        }
+        if (typeof message?.extra?.display_text === 'string' && message.extra.display_text.length > 0) {
+            return {
+                ok: false,
+                code: 'DISPLAY_TEXT_PRESENT',
+                error: '该楼层存在插件缓存的 display_text 显示副本，原地修改原文可能不会同步显示或引发冲突，请使用原生编辑检查。',
+            };
+        }
+        const liveSwipe = Number(message.swipe_id ?? 0);
+        if (liveSwipe !== Number(swipeId ?? 0)) {
+            return {
+                ok: false,
+                code: 'SWIPE_CHANGED',
+                error: `目标楼层已从备选 ${Number(swipeId ?? 0) + 1} 切换到备选 ${liveSwipe + 1}，已阻止错写。`,
+            };
+        }
+        if (hashText(message.mes) !== anchor.rawHash || message.mes.slice(anchor.rawStart, anchor.rawEnd) !== anchor.quote) {
+            return {
+                ok: false,
+                code: 'RAW_MODIFIED',
+                error: '目标楼层原文已发生变化，请重新选中后再操作。',
+            };
+        }
+
+        const built = computeQuickEditReplacement(anchor.quote, action, inputText);
+        if (!built.ok) {
+            return { ok: false, code: 'INVALID_EDIT', error: built.error };
+        }
+
+        const beforeRaw = message.mes;
+        const afterRaw = applyAnchoredReplacements(beforeRaw, [{
+            rawStart: anchor.rawStart,
+            rawEnd: anchor.rawEnd,
+            expectedQuote: anchor.quote,
+            replacement: built.replacement,
+        }]);
+
+        const historyRecord = {
+            id: makeId('hist'),
+            scope: anchor.scope,
+            mesId: Number(mesId),
+            swipeId: Number(swipeId ?? 0),
+            mode: built.mode,
+            beforeRaw,
+            beforeHash: hashText(beforeRaw),
+            afterRaw,
+            afterHash: hashText(afterRaw),
+            acceptedCount: 1,
+            rejectedCount: 0,
+            status: 'pending_save',
+            createdAt: Date.now(),
+        };
+        state.history.unshift(historyRecord);
+        if (state.history.length > 35) state.history.length = 35;
+        persist();
+
+        message.mes = afterRaw;
+        if (Array.isArray(message.swipes) && Number.isInteger(message.swipe_id)) {
+            message.swipes[message.swipe_id] = afterRaw;
+        }
+        updateMessageBlock?.(Number(mesId), message, { rerenderMessage: true });
+
+        try {
+            if (typeof saveChat === 'function') {
+                await saveChat();
+            }
+        } catch (err) {
+            message.mes = beforeRaw;
+            if (Array.isArray(message.swipes) && Number.isInteger(message.swipe_id)) {
+                message.swipes[message.swipe_id] = beforeRaw;
+            }
+            updateMessageBlock?.(Number(mesId), message, { rerenderMessage: true });
+            historyRecord.status = 'save_failed';
+            historyRecord.lastError = err?.message || '保存失败';
+            persist();
+            return {
+                ok: false,
+                code: 'SAVE_FAILED',
+                historyId: historyRecord.id,
+                error: `酒馆保存聊天失败（${historyRecord.lastError}），已自动恢复原文。`,
+            };
+        }
+
+        historyRecord.status = 'applied';
+        persist();
+        onAfterSuccess?.({ mesId: historyRecord.mesId, swipeId: historyRecord.swipeId, historyRecord });
+        return { ok: true, historyRecord, afterRaw };
+    }
+
     // --- Regenerate With Requirements (B3) state machine ---
     function saveFavoriteRequirement(text, label = '') {
         const clean = String(text ?? '').trim();
@@ -742,10 +945,12 @@ export function createLocalRewriteController({ storage = null, onChange = null }
         get activeProposal() { return activeProposal; },
         get armedRequirement() { return armedRequirement; },
         discardProposal: () => { activeProposal = null; onChange?.(); },
+        updateQuickEditSettings,
         createProposal,
         applyModelResponseToProposal,
         setItemDecision,
         commitProposal,
+        commitQuickEdit,
         undoHistory,
         saveFavoriteRequirement,
         deleteFavoriteRequirement,
