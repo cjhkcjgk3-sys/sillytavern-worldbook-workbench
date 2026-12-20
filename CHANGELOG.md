@@ -199,3 +199,11 @@
 - 修复 `zip-reader.js` 解压大图（>64 KB）时的 `DecompressionStream` 背压死锁：原实现先 `await writer.write()` 写满整个压缩流再启动读取导致永久挂起；改为 `new Blob([compressedBytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))` 流式边读边解压，实测真实 `2.6 MB` 碧蓝航线双图原画 ZIP 解压仅需约 **30 ms**。
 - 修复 `character-portraits` 的单图上传与批量导入弹窗被工作台主 `<dialog>.showModal()` 遮挡在底层（导致界面看似卡在「正在读取压缩包…」）的问题：弹窗改为嵌套原生 `<dialog>.showModal()` 渲染在浏览器 top-layer 顶层，并补齐 Escape 事件隔离与关闭态隐藏规则。
 - 回归测试补齐 300 KB 随机二进制 `DEFLATE` 解压校验。
+
+## 0.10.8（2026-12-20，开发候选）
+
+更新人：Gemini
+
+- 为「角色立绘临时挂载」补齐直观发送反馈（零聊天污染、不写 `settings.json`）：
+  - 发送瞬间弹出轻量浮条提示（默认开启，可在设置中关闭）：展示发送的角色名、皮肤名、清晰度档位与约计体积；若生成中止则提示「未记为已发，下次会重试」；
+  - 接入共享楼层快捷栏（`floorBar`）：每条带图生成的回复楼层下方显示 `🖼 角色名(皮肤)` 徽标，点击展开本轮附带详情（触发原因、尺寸、体积）及一键「下轮再发」；面板内的最近发送摘要同步补齐触发原因与体积。

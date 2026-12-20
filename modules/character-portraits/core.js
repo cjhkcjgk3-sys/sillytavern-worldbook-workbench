@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     quality: 0.9,
     includePromptHint: true,
     trimAlpha: true,
+    showSendToast: true,
 });
 
 const CJK_RE = /[\u4e00-\u9fff]/;
@@ -71,6 +72,7 @@ export function normalizeSettings(raw = {}) {
         quality: Number(clampNum(raw?.quality, 0.6, 0.98, DEFAULT_SETTINGS.quality).toFixed(2)),
         includePromptHint: raw?.includePromptHint !== false,
         trimAlpha: raw?.trimAlpha !== false,
+        showSendToast: raw?.showSendToast !== false,
     };
 }
 
@@ -401,7 +403,8 @@ export function resolveEffectiveSkinId(character, skinOverrideId = '') {
 export function createPortraitSessionTracker({ skinPrefs = {}, onSkinPrefsChange = null } = {}) {
     const sentByScope = new Map(); // scope -> Map<charId, skinId>
     const resendByScope = new Map(); // scope -> Set<charId>
-    let pendingCommit = null; // { scope, items: [{ charId, skinId }] }
+    const floorLogByScope = new Map(); // scope -> Map<mesId, AttachmentLogItem[]>
+    let pendingCommit = null; // { scope, items: [{ charId, charName, skinId, skinLabel, reason, bytes, width, height, detailLevel }] }
     const prefs = skinPrefs && typeof skinPrefs === 'object' ? { ...skinPrefs } : {};
 
     function ensureSentMap(scope) {
@@ -442,6 +445,7 @@ export function createPortraitSessionTracker({ skinPrefs = {}, onSkinPrefsChange
         const key = String(scope ?? '');
         sentByScope.delete(key);
         resendByScope.delete(key);
+        floorLogByScope.delete(key);
         if (pendingCommit?.scope === key) pendingCommit = null;
     }
 
@@ -520,11 +524,21 @@ export function createPortraitSessionTracker({ skinPrefs = {}, onSkinPrefsChange
     function beginPending(scope, items) {
         pendingCommit = {
             scope: String(scope ?? ''),
-            items: items.map(it => ({ charId: it.charId, skinId: it.skinId, reason: it.reason })),
+            items: items.map(it => ({
+                charId: it.charId,
+                charName: it.charName || '',
+                skinId: it.skinId,
+                skinLabel: it.skinLabel || '',
+                reason: it.reason || '',
+                bytes: Math.max(0, Math.trunc(Number(it.bytes) || 0)),
+                width: Math.max(0, Math.trunc(Number(it.width) || 0)),
+                height: Math.max(0, Math.trunc(Number(it.height) || 0)),
+                detailLevel: it.detailLevel === 'low' ? 'low' : 'high',
+            })),
         };
     }
 
-    function commitPending(scope) {
+    function commitPending(scope, mesId = null) {
         if (!pendingCommit) return false;
         const key = String(scope ?? '');
         if (pendingCommit.scope !== key) {
@@ -537,12 +551,24 @@ export function createPortraitSessionTracker({ skinPrefs = {}, onSkinPrefsChange
             sent.set(it.charId, it.skinId);
             resend.delete(it.charId);
         }
+        const numId = Number(mesId);
+        if (mesId !== null && mesId !== undefined && Number.isInteger(numId) && numId >= 0) {
+            if (!floorLogByScope.has(key)) floorLogByScope.set(key, new Map());
+            floorLogByScope.get(key).set(numId, pendingCommit.items.map(it => ({ ...it })));
+        }
         pendingCommit = null;
         return true;
     }
 
+    function getFloorAttachments(scope, mesId) {
+        const key = String(scope ?? '');
+        return floorLogByScope.get(key)?.get(Number(mesId)) || null;
+    }
+
     function abortPending() {
+        const had = Boolean(pendingCommit);
         pendingCommit = null;
+        return had;
     }
 
     function getSentStatus(scope, charId) {
@@ -565,6 +591,7 @@ export function createPortraitSessionTracker({ skinPrefs = {}, onSkinPrefsChange
         abortPending,
         getSentStatus,
         getPendingResendList,
+        getFloorAttachments,
     };
 }
 

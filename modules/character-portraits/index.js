@@ -58,9 +58,17 @@ function writeJsonStorage(storage, key, value) {
     }
 }
 
+const REASON_LABELS = Object.freeze({
+    first_seen: '首次登场',
+    skin_changed: '切换皮肤',
+    manual_resend: '手动补发',
+    always_mentioned: '每次提及',
+});
+
 export async function mount(modCtx) {
     const hasDom = typeof document !== 'undefined';
     const localStore = modCtx.hostApis?.storage ?? globalThis.localStorage;
+    const floorBar = modCtx.hostApis?.floorBar ?? null;
     const ctx = () => modCtx.getHostContext();
 
     let settings = normalizeSettings(readJsonStorage(localStore, SETTINGS_STORAGE_KEY, {}));
@@ -77,8 +85,44 @@ export async function mount(modCtx) {
     let activeModal = null;
     let modalKeyHandler = null;
     let modalDisposeFn = null;
+    let sendToast = null;
+    let sendToastTimer = null;
     let initError = '';
     let disposed = false;
+
+    function clearSendToast() {
+        if (sendToastTimer !== null) {
+            globalThis.clearTimeout(sendToastTimer);
+            sendToastTimer = null;
+        }
+        sendToast?.remove();
+        sendToast = null;
+    }
+
+    function showSendToast(text, { tone = 'ok', durationMs = 6000 } = {}) {
+        if (!hasDom || !settings.showSendToast) return;
+        clearSendToast();
+        const toast = el('div', undefined, 'wbw-cp-toast');
+        toast.dataset.tone = tone;
+        toast.setAttribute('role', 'status');
+        toast.append(el('span', text));
+        const closeBtn = el('button', '×', 'menu_button');
+        closeBtn.type = 'button';
+        closeBtn.setAttribute('aria-label', '关闭提示');
+        closeBtn.addEventListener('click', clearSendToast);
+        toast.append(closeBtn);
+
+        const formRect = document.querySelector('#form_sheld')?.getBoundingClientRect?.();
+        const vh = window.visualViewport?.height || window.innerHeight || 640;
+        if (formRect && formRect.height > 0 && formRect.top > 80 && formRect.top < vh) {
+            toast.style.bottom = `${Math.max(12, Math.round(vh - formRect.top + 10))}px`;
+        }
+        document.body.appendChild(toast);
+        sendToast = toast;
+        if (durationMs > 0) {
+            sendToastTimer = globalThis.setTimeout(clearSendToast, durationMs);
+        }
+    }
 
     function setStatus(msg) {
         statusText = msg;
@@ -639,7 +683,17 @@ export async function mount(modCtx) {
             for (const item of selected) {
                 try {
                     const dataUrl = await storage.getSkinDataUrl(item.charId, item.skinId);
-                    if (dataUrl) attachments.push({ ...item, dataUrl });
+                    const skinMeta = manifest.characters?.[item.charId]?.skins?.[item.skinId];
+                    if (dataUrl) {
+                        attachments.push({
+                            ...item,
+                            dataUrl,
+                            bytes: skinMeta?.bytes || Math.round(dataUrl.length * 0.75),
+                            width: skinMeta?.width || 0,
+                            height: skinMeta?.height || 0,
+                            detailLevel: settings.detailLevel,
+                        });
+                    }
                 } catch (err) {
                     console.warn('[立绘挂载] 读取皮肤失败：', item.charId, item.skinId, err);
                 }
@@ -653,31 +707,78 @@ export async function mount(modCtx) {
             });
             if (res.injected) {
                 tracker.beginPending(sc, attachments);
-                lastAttachSummary = `最近请求已临时附带 ${res.count} 张：${res.labels.join('、')}`;
+                const totalBytes = attachments.reduce((acc, it) => acc + (it.bytes || 0), 0);
+                const reasonText = attachments.map(it => `${it.charName}（${it.skinLabel}·${REASON_LABELS[it.reason] || '本次'}）`).join('、');
+                lastAttachSummary = `最近请求已临时附带 ${res.count} 张（${settings.detailLevel} · 约 ${formatBytes(totalBytes)}）：${reasonText}`;
                 modCtx.track?.('attach_portrait_turn');
                 const sumNode = panel?.querySelector('[data-cp-last]');
                 if (sumNode) sumNode.textContent = lastAttachSummary;
+                showSendToast(`🖼 已随本次请求发送 ${res.count} 张立绘：${res.labels.join('、')}（${settings.detailLevel} · ${formatBytes(totalBytes)}）`, { tone: 'ok', durationMs: 6500 });
             }
         });
     }
     if (events.MESSAGE_RECEIVED) {
-        modCtx.onEvent(events.MESSAGE_RECEIVED, () => {
+        modCtx.onEvent(events.MESSAGE_RECEIVED, (mesId) => {
             const c = ctx();
-            const committed = tracker.commitPending(scopeOf(c));
-            if (committed) renderPanel();
+            const committed = tracker.commitPending(scopeOf(c), mesId);
+            if (committed) {
+                floorBar?.scheduleRender?.(15);
+                renderPanel();
+            }
         });
     }
     if (events.GENERATION_STOPPED) {
         modCtx.onEvent(events.GENERATION_STOPPED, () => {
-            tracker.abortPending();
+            const hadPending = tracker.abortPending();
+            if (hadPending) {
+                showSendToast('生成已中止，立绘未记为已发（下次会重试）', { tone: 'warn', durationMs: 4500 });
+            }
         });
     }
     if (events.CHAT_CHANGED) {
         modCtx.onEvent(events.CHAT_CHANGED, () => {
             tracker.abortPending();
+            clearSendToast();
+            floorBar?.scheduleRender?.(15);
             renderPanel();
         });
     }
+
+    // Wire floor chip so each reply shows exactly which portrait(s) were sent with that turn
+    floorBar?.registerProvider?.(
+        modCtx.id,
+        ({ mesId }) => {
+            const sc = scopeOf(ctx());
+            const items = tracker.getFloorAttachments(sc, mesId);
+            if (!items?.length) return null;
+            const shortNames = items.map(it => it.charName).join('、');
+            const totalBytes = items.reduce((acc, it) => acc + (it.bytes || 0), 0);
+            return {
+                label: items.length === 1 ? `🖼 ${items[0].charName}(${items[0].skinLabel})` : `🖼 立绘(${items.length})：${shortNames}`,
+                tone: 'info',
+                title: `本轮生成时已临时附带 ${items.length} 张立绘（点击查看详情或预约下轮补发）`,
+                renderDrawer: (container) => {
+                    const box = el('div', undefined, 'wbw-cp-floor-box');
+                    box.append(el('small', `本轮临时附带 ${items.length} 张 · ${items[0]?.detailLevel || 'high'} 档 · 约 ${formatBytes(totalBytes)}（未写入聊天记录）`, 'wbw-muted-text'));
+                    for (const it of items) {
+                        const row = el('div', undefined, 'wbw-module-row-head');
+                        const metaText = `${it.charName}（${it.skinLabel}）· ${REASON_LABELS[it.reason] || '本次'}${it.width && it.height ? ` · ${it.width}×${it.height}` : ''}`;
+                        const reBtn = el('button', '下轮再发', 'menu_button');
+                        reBtn.type = 'button';
+                        reBtn.addEventListener('click', () => {
+                            tracker.queueResend(scopeOf(ctx()), it.charId);
+                            showSendToast(`已预约下轮补发「${it.charName}（${it.skinLabel}）」`, { tone: 'ok', durationMs: 3600 });
+                            renderPanel();
+                        });
+                        row.append(el('small', metaText), reBtn);
+                        box.append(row);
+                    }
+                    container.append(box);
+                },
+            };
+        },
+        modCtx.signal,
+    );
 
     // --- Passive drawer UI ---
     const panel = hasDom ? el('div', undefined, 'wbw-module-panel wbw-cp-panel') : null;
@@ -800,15 +901,23 @@ export async function mount(modCtx) {
         hintChk.addEventListener('change', () => updateSettings({ includePromptHint: hintChk.checked }));
         hintLbl.append(hintChk, el('span', '附带一句简短视觉参考提示'));
 
+        const toastLbl = el('label', undefined, 'checkbox_label');
+        const toastChk = document.createElement('input');
+        toastChk.type = 'checkbox';
+        toastChk.checked = settings.showSendToast;
+        toastChk.addEventListener('change', () => updateSettings({ showSendToast: toastChk.checked }));
+        toastLbl.append(toastChk, el('span', '发送时弹出轻量反馈提示'));
+
         const resetChatBtn = el('button', '重置本聊天已发记录', 'menu_button');
         resetChatBtn.type = 'button';
         resetChatBtn.addEventListener('click', () => {
             tracker.resetChat(sc);
+            floorBar?.scheduleRender?.(15);
             setStatus('已重置本聊天立绘已发记录，下次提到角色时会重新发送 1 次。');
             renderPanel();
         });
 
-        chkRow.append(trimLbl, hintLbl, resetChatBtn);
+        chkRow.append(trimLbl, hintLbl, toastLbl, resetChatBtn);
         optCard.append(grid, chkRow);
         panel.append(optCard);
 
@@ -1061,6 +1170,7 @@ export async function mount(modCtx) {
     function unmount() {
         disposed = true;
         closeModal();
+        clearSendToast();
         storage?.clearCache?.();
         tracker.abortPending();
         panel?.remove();

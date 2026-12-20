@@ -178,6 +178,43 @@ dialog.wbw-cp-modal-backdrop::backdrop {
     opacity: 0.85;
 }
 
+.wbw-cp-toast {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 74px);
+    z-index: 9997;
+    max-width: min(520px, calc(100dvw - 20px));
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(94, 194, 105, 0.55);
+    background: var(--SmartThemeBlurTintColor, rgba(28, 28, 34, 0.96));
+    color: var(--SmartThemeBodyColor, #e8e8e8);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    font-size: 0.88em;
+}
+
+.wbw-cp-toast[data-tone="warn"] {
+    border-color: rgba(226, 170, 79, 0.72);
+}
+
+.wbw-cp-toast .menu_button {
+    width: auto;
+    min-height: 28px;
+    padding: 2px 8px;
+    margin: 0;
+}
+
+.wbw-cp-floor-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
 @media (max-width: 680px) {
     .wbw-cp-batch-row {
         grid-template-columns: auto minmax(0, 1fr) auto;

@@ -166,15 +166,25 @@ test('createPortraitSessionTracker：首次发送/中止重试/切皮肤重发/�
 
     // 2. 生成中止不标记已发，下一轮自动重试
     tracker.beginPending('chat1', pick1);
-    tracker.abortPending();
+    assert.equal(tracker.abortPending(), true);
+    assert.equal(tracker.abortPending(), false);
     const pickRetry = tracker.selectForTurn({ scope: 'chat1', manifest, scanText: '企业再次开口', sendMode: 'first_seen', maxImages: 2 });
     assert.equal(pickRetry.length, 1);
 
-    // 3. 正式收到回复后标记已发，下一轮不重复发送
-    tracker.beginPending('chat1', pickRetry);
-    assert.equal(tracker.commitPending('chat1'), true);
+    // 3. 正式收到回复后标记已发并记录该楼层附带详情，下一轮不重复发送
+    tracker.beginPending('chat1', pickRetry.map(x => ({ ...x, bytes: 12345, width: 1000, height: 1200, detailLevel: 'high' })));
+    assert.equal(tracker.commitPending('chat1', 7), true);
+    const floorLog = tracker.getFloorAttachments('chat1', 7);
+    assert.equal(floorLog?.length, 1);
+    assert.equal(floorLog[0].charName, '企业');
+    assert.equal(floorLog[0].skinLabel, '原皮');
+    assert.equal(floorLog[0].bytes, 12345);
     const pickRepeat = tracker.selectForTurn({ scope: 'chat1', manifest, scanText: '企业喝了口咖啡', sendMode: 'first_seen', maxImages: 2 });
     assert.equal(pickRepeat.length, 0);
+
+    // 重置本聊天同时清空楼层附带日志
+    tracker.resetChat('chat1');
+    assert.equal(tracker.getFloorAttachments('chat1', 7), null);
 
     // 4. 切换皮肤自动重置，下一轮发送新皮肤
     tracker.setSkinOverride('chat1', 'ent', 's_dress');
