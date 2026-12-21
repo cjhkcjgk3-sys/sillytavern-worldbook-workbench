@@ -177,12 +177,12 @@ export async function mount(modCtx) {
         hookedFilterKey = key;
         origFilterFn = filterObj.filterFunctions[key];
 
-        filterObj.filterFunctions[key] = function wbwFastWiSearch(data) {
+        const wbwFastWiSearch = function wbwFastWiSearch(data) {
             const s = normalizeSettings(rawSettings);
             if (!modCtx.isCurrent() || !s.enabled || !s.accelerateSearch) {
-                return origFilterFn.call(this, data);
+                return origFilterFn.call(filterObj, data);
             }
-            const term = this.filterData?.[key];
+            const term = filterObj.filterData?.[key];
             if (!term || !String(term).trim()) {
                 return data;
             }
@@ -219,11 +219,13 @@ export async function mount(modCtx) {
             stats.searchFastCount += 1;
             stats.lastSearchMs = Math.max(0, elapsed);
 
-            if (typeof this.cacheScores === 'function') {
-                this.cacheScores(key, result.scores);
+            if (typeof filterObj.cacheScores === 'function') {
+                filterObj.cacheScores(key, result.scores);
             }
             return result.filtered;
         };
+        // ST FilterHelper.applyFilters invokes Object.values(filterFunctions) without `this`.
+        filterObj.filterFunctions[key] = wbwFastWiSearch.bind(filterObj);
         return true;
     }
 

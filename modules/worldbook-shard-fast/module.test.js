@@ -275,13 +275,21 @@ test('kernel 集成：原生搜索过滤器挂载/卸载无损还原与 WORLDINF
         await kernel.setModuleEnabled('worldbook_shard_fast', true);
         assert.notEqual(fakeFilter.filterFunctions.world_info_search, origFilterFn);
 
-        // Hooked native filter returns exact match
+        // Hooked native filter MUST work when invoked unbound like ST FilterHelper.applyFilters:
+        // Object.values(this.filterFunctions).reduce((d, fn) => fn(d), data)
         const sample = [
             { uid: 0, comment: '[碧蓝航线] 企业', key: ['企业'], content: '' },
             { uid: 1, comment: '[原神] 芙宁娜', key: ['芙宁娜'], content: '' },
         ];
-        const filtered = fakeFilter.filterFunctions.world_info_search.call(fakeFilter, sample);
+        const runLikeHostApplyFilters = (entries) => Object.values(fakeFilter.filterFunctions).reduce((d, fn) => fn(d), entries);
+        fakeFilter.filterData.world_info_search = '';
+        const unfiltered = runLikeHostApplyFilters(sample);
+        assert.deepEqual(unfiltered.map((e) => e.uid), [0, 1]);
+
+        fakeFilter.filterData.world_info_search = '企业';
+        const filtered = runLikeHostApplyFilters(sample);
         assert.deepEqual(filtered.map((e) => e.uid), [0]);
+        assert.ok(fakeFilter.scoreCache.get('world_info_search')?.has(0));
 
         // WORLDINFO_SCAN_DONE hydrates only triggered shard entries
         const e0 = { uid: 0, comment: '[碧蓝航线] 企业', disable: false, content: '', extensions: { wbwShard: { bookId: 'all_works', uid: '0' } } };
