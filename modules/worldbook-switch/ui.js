@@ -407,7 +407,7 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
     keepAliveExcludeTagsInput.placeholder = '留空 = 不过滤，例：think,reasoning';
     keepAliveExcludeTagsInput.value = manager.settings.keepAliveExcludeTags ?? '';
     keepAliveExcludeTagsInput.addEventListener('change', () => manager.updateSettings({ keepAliveExcludeTags: keepAliveExcludeTagsInput.value.trim() }));
-    const keepAliveExcludeTagsWrap = el('label', undefined, 'wsm-number');
+    const keepAliveExcludeTagsWrap = el('label', undefined, 'wsm-number wsm-field-wide');
     keepAliveExcludeTagsWrap.append(el('span', '留场计数排除的 XML 标签（可留空）', 'wsm-field-label'), keepAliveExcludeTagsInput);
     const keepAliveFields = el('div', undefined, 'wsm-cap-fields');
     keepAliveFields.append(keepAliveAiMinHits.wrap, keepAliveExcludeTagsWrap);

@@ -6,12 +6,13 @@ import { createEventBindings } from './core/event-bindings.js';
 import { createFloorBarService } from './core/floor-bar.js';
 import { createWorkbenchKernel } from './core/kernel.js';
 import { attachPopupResize } from './core/popup-shell.js';
+import { createPortraitsBridge } from './core/portraits-bridge.js';
 import { createSelectionMenuService } from './core/selection-menu.js';
 import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.10.9';
+const PLUGIN_VERSION = '0.12.0';
 // 0.9.5 UI：模块入口副标题，仅用于展示，不参与模块逻辑。
 const TAB_HINTS = {
     worldbook_editor: '聊天改书',
@@ -34,6 +35,7 @@ let kernel;
 let diagnostics;
 let selectionMenu;
 let floorBar;
+let portraitsBridge;
 let activeTab = null;
 let savedPopupSize = null;
 const openPassiveDrawers = new Set();
@@ -97,19 +99,23 @@ function createKernelInstance() {
         getNames: () => ctx().getWorldInfoNames(),
     });
     selectionMenu = createSelectionMenuService({ getContext: ctx });
+    const openModuleTab = (moduleId) => {
+        const states = kernel?.getModuleStates() || [];
+        if (states.some(s => s.id === moduleId && s.status === 'active')) {
+            if (openPopup) switchTab(moduleId);
+            else {
+                activeTab = moduleId;
+                void showWorkbench();
+            }
+            return true;
+        }
+        return false;
+    };
     floorBar = createFloorBarService({
         getContext: ctx,
-        openModuleTab: (moduleId) => {
-            const states = kernel?.getModuleStates() || [];
-            if (states.some(s => s.id === moduleId && s.status === 'active')) {
-                if (openPopup) switchTab(moduleId);
-                else {
-                    activeTab = moduleId;
-                    void showWorkbench();
-                }
-            }
-        },
+        openModuleTab,
     });
+    portraitsBridge = createPortraitsBridge();
 
     const hostApis = {
         createWorldInfoEntry,
@@ -123,6 +129,8 @@ function createKernelInstance() {
         storage: globalThis.localStorage,
         selectionMenu,
         floorBar,
+        portraitsBridge,
+        openModuleTab,
     };
 
     diagnostics = createDiagnostics({ storage: globalThis.localStorage });
@@ -784,6 +792,8 @@ export async function disable() {
     selectionMenu = undefined;
     floorBar?.destroy();
     floorBar = undefined;
+    portraitsBridge?.destroy();
+    portraitsBridge = undefined;
     if (openPopup) void openPopup.completeCancelled();
     menuEntry?.remove();
     menuEntry = undefined;

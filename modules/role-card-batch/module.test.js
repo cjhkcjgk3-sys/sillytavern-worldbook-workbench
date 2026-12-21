@@ -202,3 +202,42 @@ test('迁移后的名字匹配与旧设置单向复制保持兼容且不改写�
     assert.equal(store[LEGACY_SETTINGS_KEY].roleNames, '安比\n妮可');
     assert.equal(SETTINGS_KEY, 'st-role-card-batch');
 });
+
+test('createRoleResultIsolation：wbw-portraits 的 skipImageExists 图片直通 media 且不误调 imageExists', async () => {
+    let interceptorFn = null;
+    let imageExistsCalled = false;
+    let skippedReason = '';
+    const isolation = createRoleResultIsolation({
+        getContext: () => ({ eventSource: null, eventTypes: {} }),
+        getChat: () => [],
+        snapshot: () => ({ identity: 'chat-1' }),
+        getDocument: () => null,
+        getBatch: () => null,
+        registerInterceptor: fn => { interceptorFn = fn; },
+        getRoleImage: async () => ({
+            path: '/api/plugins/wbw-portraits-store/characters/c1/skins/s1/raw?v=1',
+            name: '企业',
+            fileName: '企业_原皮',
+            source: 'wbw-portraits',
+            skipImageExists: true,
+        }),
+        onImageSkipped: ({ reason }) => { skippedReason = reason; },
+        mediaApi: {
+            MEDIA_TYPE: { IMAGE: 'image' },
+            MEDIA_SOURCE: { UPLOAD: 'upload' },
+            MEDIA_DISPLAY: { LIST: 'list', GALLERY: 'gallery' },
+            canInlineImages: () => true,
+            getMediaDisplay: () => 'list',
+            getMediaIndex: () => 0,
+            imageExists: async () => { imageExistsCalled = true; return false; },
+        },
+    });
+    const { ROLE_BATCH_REQUEST } = await import('./src/core/identity.js');
+    const msgs = [{ is_user: true, extra: { [ROLE_BATCH_REQUEST]: { taskId: 't1', itemId: 'i1', attemptId: 'a1' } } }];
+    await interceptorFn(msgs, 0, () => {});
+    assert.equal(imageExistsCalled, false);
+    assert.equal(skippedReason, '');
+    assert.equal(msgs[0].extra.media?.length, 1);
+    assert.equal(msgs[0].extra.media[0].url, '/api/plugins/wbw-portraits-store/characters/c1/skins/s1/raw?v=1');
+    isolation.dispose();
+});

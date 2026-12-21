@@ -20,6 +20,7 @@ export async function mount(modCtx) {
     const novelUI = initNovelUI(host, {
         mountTarget: panelEl,
         registerInterceptor: handler => modCtx.registerInterceptor(handler, { priority: 200 }),
+        portraitsBridge: modCtx.hostApis?.portraitsBridge ?? null,
     });
 
     await novelUI.ready;
