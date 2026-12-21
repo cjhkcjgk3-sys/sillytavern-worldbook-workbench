@@ -216,3 +216,10 @@
 - 严格只扫描每条 AI 消息**最开头**的成对闭合 XML 标签块（默认白名单 `think/thinking/thought/thoughts/reasoning/cot/analysis`，支持自定义英文、冒号与中文标签，兼容连续多块、同名嵌套及属性引号内含 `>`）；正文中间或末尾的同名标签完全忽略；未在白名单的开头成对标签仅作只读发现提示（可一键加入后重扫，绝不自动勾选）。
 - 5 条防误删硬红线：跳过用户/系统消息、跳过未闭合/嵌套异常标签、删后剩余正文低于自定义下限（默认 5 个非空字）自动拦截、跳过含 `display_text` 的楼层、只改当前 `swipe` 隔离其他备选；酒馆原生 `extra.reasoning` 默认不动（提供独立未勾选项）。
 - 提供只读逐楼预览（显示删后正文开头与可展开待删全文）、过滤与单楼勾选、嵌套 `<dialog>.showModal()` 最终确认弹窗、清理前 JSON 备份导出、保存失败全量回滚及带哈希冲突保护的一键撤销。
+
+## 0.10.10（2026-12-21，开发候选）
+
+更新人：Gemini
+
+- 修复「大书分片与极速检索」（`worldbook_shard_fast`）导致原世界书切书后条目全空、无法展开的问题：SillyTavern `FilterHelper.applyFilters()` 以无 `this` 方式调用 `Object.values(this.filterFunctions)`，此前替换的 `wbwFastWiSearch` 未绑定 `filterObj` 且直接读取 `this.filterData` / `this.cacheScores`，严格模式下抛出 `TypeError: Cannot read properties of undefined (reading 'filterData')` 并中断列表渲染；现已改为直接引用 `filterObj` 并显式 `.bind(filterObj)`。
+- 回归测试改为模拟宿主 `Object.values(filterFunctions).reduce((d, fn) => fn(d), data)` 的无 `this` 调用路径，同时覆盖空检索词切书与有检索词筛选记分两种场景。
