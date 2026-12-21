@@ -134,7 +134,7 @@ function reasonLine(item) {
     p.append(el('span', '原因 ', 'wbw-k'), String(item.reason ?? ''));
     return p;
 }
-const GROUP_LIGHT = { confirmed: 'inject', unconfirmed: 'pending', capSkipped: 'quota', aiBelowMin: 'thresh', preFiltered: 'cool' };
+const GROUP_LIGHT = { confirmed: 'inject', unconfirmed: 'pending', capSkipped: 'quota', aiBelowMin: 'thresh', preFiltered: 'cool', confirmCancelled: 'pending', keptAlive: 'inject' };
 function entryBadges(manager, e, s) {
     const out = [];
     if (e.disable) out.push(['原本已禁用', 'muted']);
@@ -200,13 +200,29 @@ export function renderFloorInspectionView(info, { extraActions = null, manager =
 
     const groups = [
         ['confirmed', `已确认注入（${info.confirmed.length}）`, 'ok', info.confirmed],
+        ['keptAlive', `AI 高频提及·豁免冷却（${(info.keptAlive ?? []).length}）`, 'ok', info.keptAlive ?? []],
+        ['confirmCancelled', `发送前确认取消（${(info.confirmCancelled ?? []).length}）`, 'warn', info.confirmCancelled ?? []],
         ['unconfirmed', `获准激活但未能确认实际注入（${info.unconfirmed.length} · 未启动冷却）`, 'warn', info.unconfirmed],
         ['capSkipped', `因绿灯名额不足跳过（${info.capSkipped.length}）`, 'warn', info.capSkipped],
         ['aiBelowMin', `因仅 AI 提及次数未达门槛跳过（${info.aiBelowMin.length}）`, 'warn', info.aiBelowMin],
         ['preFiltered', `预过滤：冷却或手动冻结（${info.preFiltered.length} · 未参与本轮命中扫描）`, 'manual', info.preFiltered],
     ];
 
-    let renderedAny = false;
+    let showBlue = true;
+    let showGreen = true;
+    const groupsHost = el('div', undefined, 'wsm-inspect-groups');
+    if (!info.legacy) {
+        const bar = el('div', undefined, 'wbw-light-checks');
+        bar.append(el('span', '显示：', 'wbw-light-checks-label'));
+        const bCheck = checkbox('蓝灯（常驻）', showBlue, v => { showBlue = v; drawGroups(); });
+        const gCheck = checkbox('绿灯（触发）', showGreen, v => { showGreen = v; drawGroups(); });
+        bCheck.wrap.classList.add('wbw-light-check');
+        gCheck.wrap.classList.add('wbw-light-check');
+        bar.append(bCheck.wrap, gCheck.wrap);
+        box.append(bar);
+    }
+    box.append(groupsHost);
+
     const localDup = new Map();
     for (const [, , , list] of groups) {
         for (const it of list) {
@@ -214,94 +230,110 @@ export function renderFloorInspectionView(info, { extraActions = null, manager =
             localDup.get(it.title).add(String(it.world));
         }
     }
-    for (const [groupKey, title, tone, items] of groups) {
-        if (!items.length) {
-            if (info.legacy && (groupKey === 'capSkipped' || groupKey === 'aiBelowMin' || groupKey === 'preFiltered')) {
-                continue;
-            }
-            continue;
+
+    function drawGroups() {
+        groupsHost.replaceChildren();
+        if (!info.legacy && !showBlue && !showGreen) {
+            groupsHost.append(el('small', '请至少勾选蓝灯或绿灯之一。', 'wsm-help'));
+            return;
         }
-        renderedAny = true;
-        const sec = el('div', undefined, 'wsm-inspect-group');
-        sec.dataset.group = groupKey;
-        const secHead = el('div', undefined, 'wsm-inspect-group-title');
-        const badge = el('span', title, 'wsm-badge');
-        badge.dataset.tone = tone;
-        secHead.append(light(GROUP_LIGHT[groupKey]), badge);
-        sec.append(secHead);
+        let renderedAny = false;
+        for (const [groupKey, rawTitle, tone, rawItems] of groups) {
+            const items = info.legacy
+                ? rawItems
+                : rawItems.filter(it => (it.constant ? showBlue : showGreen));
+            if (!items.length) continue;
+            const title = items.length === rawItems.length
+                ? rawTitle
+                : rawTitle.replace(/（\d+/, `（${items.length}`);
+            renderedAny = true;
+            const sec = el('div', undefined, 'wsm-inspect-group');
+            sec.dataset.group = groupKey;
+            const secHead = el('div', undefined, 'wsm-inspect-group-title');
+            const badge = el('span', title, 'wsm-badge');
+            badge.dataset.tone = tone;
+            secHead.append(light(GROUP_LIGHT[groupKey]), badge);
+            sec.append(secHead);
 
-        for (const item of items) {
-            const row = el('div', undefined, 'wsm-inspect-row');
-            row.dataset.kind = GROUP_LIGHT[groupKey];
-            const titleLine = entryHead(item, GROUP_LIGHT[groupKey], manager, localDup);
-            const detailParts = [];
-            if (Number.isFinite(item.rank)) detailParts.push(`排序 #${item.rank}`);
-            if (Number.isFinite(item.userHits) || Number.isFinite(item.aiHits)) {
-                detailParts.push(`提及：用户 ${item.userHits ?? 0} 次 / AI ${item.aiHits ?? 0} 次`);
-            }
-            const metaLine = el('small', detailParts.join(' · '), 'wsm-help wbw-meta');
-            metaLine.hidden = !detailParts.length;
-            row.append(titleLine, reasonLine(item), metaLine);
-
-            if (manager && (groupKey === 'confirmed' || groupKey === 'unconfirmed' || groupKey === 'capSkipped' || groupKey === 'aiBelowMin')) {
-                const evHost = el('div', undefined, 'wsm-data-actions');
-                const scopeStr = manager.chatIdentity;
-                const activeFt = manager.interventionService?.state?.falseTriggers?.find(
-                    ft => ft.active && ft.scope === scopeStr && ft.mesId === info.mesId
-                        && ft.swipeId === (info.swipeId ?? 0) && String(ft.world) === String(item.world) && String(ft.uid) === String(item.uid),
-                );
-                const evBtn = button('查看触发依据', () => {
-                    const existingPanel = row.querySelector('.wsm-ev-detail');
-                    if (existingPanel) { existingPanel.remove(); return; }
-                    const ev = manager.inspectEntryTriggerEvidence(info.mesId, item.world, item.uid);
-                    const evBox = el('div', undefined, 'wsm-ev-detail wsm-inspect-note');
-                    evBox.append(el('small', `判定等级：${ev.evidenceLabel}`));
-                    if (ev.matches.length) {
-                        for (const m of ev.matches) {
-                            evBox.append(el('small', `来源 #${m.sourceFloor} 楼（${m.speaker}）命中词「${m.matchedKey}」：${m.contextSnippet}`));
-                        }
-                    }
-                    row.append(evBox);
-                });
-                evHost.append(evBtn);
-
-                if (activeFt) {
-                    const unmarkBtn = button('✓ 已标误触发（点击撤销）', () => {
-                        manager.interventionService.unmarkFalseTrigger(activeFt.id);
-                    });
-                    evHost.append(unmarkBtn);
-                } else {
-                    const markFtBtn = button('标记误触发', () => {
-                        const ev = manager.inspectEntryTriggerEvidence(info.mesId, item.world, item.uid);
-                        manager.interventionService.markFalseTrigger({
-                            scope: scopeStr,
-                            mesId: info.mesId,
-                            swipeId: info.swipeId ?? 0,
-                            world: item.world,
-                            uid: item.uid,
-                            title: item.title,
-                            matchedKeys: ev.matchedKeys.length ? ev.matchedKeys : (item.matchedKeys ?? []),
-                            evidenceLevel: ev.evidenceLevel,
-                            contextSnippet: ev.matches[0]?.contextSnippet ?? '',
-                        });
-                    });
-                    evHost.append(markFtBtn);
+            for (const item of items) {
+                const row = el('div', undefined, 'wsm-inspect-row');
+                row.dataset.kind = GROUP_LIGHT[groupKey];
+                const titleLine = entryHead(item, GROUP_LIGHT[groupKey], manager, localDup);
+                if (item.userBypassed) {
+                    const bypassTag = el('span', '⚡ 穿透冷却', 'wsm-badge');
+                    bypassTag.dataset.tone = 'warn';
+                    titleLine.append(bypassTag);
                 }
-                row.append(evHost);
-            }
+                const detailParts = [];
+                if (Number.isFinite(item.rank)) detailParts.push(`排序 #${item.rank}`);
+                if (Number.isFinite(item.userHits) || Number.isFinite(item.aiHits)) {
+                    detailParts.push(`提及：用户 ${item.userHits ?? 0} 次 / AI ${item.aiHits ?? 0} 次`);
+                }
+                const metaLine = el('small', detailParts.join(' · '), 'wsm-help wbw-meta');
+                metaLine.hidden = !detailParts.length;
+                row.append(titleLine, reasonLine(item), metaLine);
 
-            if (typeof extraActions === 'function') {
-                const extra = extraActions(item, groupKey, info);
-                if (extra) row.append(extra);
+                if (manager && (groupKey === 'confirmed' || groupKey === 'unconfirmed' || groupKey === 'capSkipped' || groupKey === 'aiBelowMin')) {
+                    const evHost = el('div', undefined, 'wsm-data-actions');
+                    const scopeStr = manager.chatIdentity;
+                    const activeFt = manager.interventionService?.state?.falseTriggers?.find(
+                        ft => ft.active && ft.scope === scopeStr && ft.mesId === info.mesId
+                            && ft.swipeId === (info.swipeId ?? 0) && String(ft.world) === String(item.world) && String(ft.uid) === String(item.uid),
+                    );
+                    const evBtn = button('查看触发依据', () => {
+                        const existingPanel = row.querySelector('.wsm-ev-detail');
+                        if (existingPanel) { existingPanel.remove(); return; }
+                        const ev = manager.inspectEntryTriggerEvidence(info.mesId, item.world, item.uid);
+                        const evBox = el('div', undefined, 'wsm-ev-detail wsm-inspect-note');
+                        evBox.append(el('small', `判定等级：${ev.evidenceLabel}`));
+                        if (ev.matches.length) {
+                            for (const m of ev.matches) {
+                                evBox.append(el('small', `来源 #${m.sourceFloor} 楼（${m.speaker}）命中词「${m.matchedKey}」：${m.contextSnippet}`));
+                            }
+                        }
+                        row.append(evBox);
+                    });
+                    evHost.append(evBtn);
+
+                    if (activeFt) {
+                        const unmarkBtn = button('✓ 已标误触发（点击撤销）', () => {
+                            manager.interventionService.unmarkFalseTrigger(activeFt.id);
+                        });
+                        evHost.append(unmarkBtn);
+                    } else {
+                        const markFtBtn = button('标记误触发', () => {
+                            const ev = manager.inspectEntryTriggerEvidence(info.mesId, item.world, item.uid);
+                            manager.interventionService.markFalseTrigger({
+                                scope: scopeStr,
+                                mesId: info.mesId,
+                                swipeId: info.swipeId ?? 0,
+                                world: item.world,
+                                uid: item.uid,
+                                title: item.title,
+                                matchedKeys: ev.matchedKeys.length ? ev.matchedKeys : (item.matchedKeys ?? []),
+                                evidenceLevel: ev.evidenceLevel,
+                                contextSnippet: ev.matches[0]?.contextSnippet ?? '',
+                            });
+                        });
+                        evHost.append(markFtBtn);
+                    }
+                    row.append(evHost);
+                }
+
+                if (typeof extraActions === 'function') {
+                    const extra = extraActions(item, groupKey, info);
+                    if (extra) row.append(extra);
+                }
+                sec.append(row);
             }
-            sec.append(row);
+            groupsHost.append(sec);
         }
-        box.append(sec);
-    }
 
-    if (!renderedAny) {
-        box.append(el('small', info.legacy ? '该旧楼层未记录已注入条目，跳过与预过滤名单未知。' : '本轮无世界书条目触发、跳过或处于冷却/冻结中。', 'wsm-help'));
+        if (!renderedAny) {
+            groupsHost.append(el('small', info.legacy ? '该旧楼层未记录已注入条目，跳过与预过滤名单未知。' : '本轮当前筛选下无世界书条目记录。', 'wsm-help'));
+        }
     }
+    drawGroups();
     return box;
 }
 
@@ -364,7 +396,33 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
     capFields.append(capLimit.wrap, capAiMinHits.wrap);
     const capRow = el('div', undefined, 'wsm-cap');
     capRow.append(capEnabled.wrap, capFields);
-    coreBody.append(mainToggles, rules, capRow);
+
+    // 0.11.0：用户穿透自动冷却、AI 回复高频留场豁免、发送前手动确认弹窗
+    const userBypassCooldown = checkbox('最新用户消息命中时穿透自动冷却（不动手动冻结，仍受上限与防撞制约）', manager.settings.userBypassCooldown !== false, userBypassCooldown => manager.updateSettings({ userBypassCooldown }));
+    const keepAliveEnabled = checkbox('AI 回复高频提及条目豁免本轮自动冷却', manager.settings.keepAliveEnabled !== false, keepAliveEnabled => manager.updateSettings({ keepAliveEnabled }));
+    const keepAliveAiMinHits = numberField('留场免冷却阈值（次）', 1, manager.settings.keepAliveAiMinHits ?? 2, keepAliveAiMinHits => manager.updateSettings({ keepAliveAiMinHits: Math.min(20, keepAliveAiMinHits) }));
+    const keepAliveExcludeTagsInput = document.createElement('input');
+    keepAliveExcludeTagsInput.type = 'text';
+    keepAliveExcludeTagsInput.className = 'text_pole';
+    keepAliveExcludeTagsInput.placeholder = '留空 = 不过滤，例：think,reasoning';
+    keepAliveExcludeTagsInput.value = manager.settings.keepAliveExcludeTags ?? '';
+    keepAliveExcludeTagsInput.addEventListener('change', () => manager.updateSettings({ keepAliveExcludeTags: keepAliveExcludeTagsInput.value.trim() }));
+    const keepAliveExcludeTagsWrap = el('label', undefined, 'wsm-number');
+    keepAliveExcludeTagsWrap.append(el('span', '留场计数排除的 XML 标签（可留空）', 'wsm-field-label'), keepAliveExcludeTagsInput);
+    const keepAliveFields = el('div', undefined, 'wsm-cap-fields');
+    keepAliveFields.append(keepAliveAiMinHits.wrap, keepAliveExcludeTagsWrap);
+    const keepAliveBox = el('div', undefined, 'wsm-cap');
+    keepAliveBox.append(userBypassCooldown.wrap, keepAliveEnabled.wrap, keepAliveFields);
+
+    const preSendConfirm = checkbox('发送前弹出条目确认窗（默认关闭；可手动勾掉误触发条目）', Boolean(manager.settings.preSendConfirm), preSendConfirm => manager.updateSettings({ preSendConfirm }));
+    const preSendConfirmOnlyGreen = checkbox('仅本轮有绿灯或穿透冷却条目时才弹出', Boolean(manager.settings.preSendConfirmOnlyGreen), preSendConfirmOnlyGreen => manager.updateSettings({ preSendConfirmOnlyGreen }));
+    const preSendConfirmSkipContinue = checkbox('续写（Continue）时跳过确认弹窗', manager.settings.preSendConfirmSkipContinue !== false, preSendConfirmSkipContinue => manager.updateSettings({ preSendConfirmSkipContinue }));
+    const confirmCancelCooldown = numberField('取消勾选的绿灯条目冷却回合（0=不冷却）', 0, manager.settings.confirmCancelCooldown ?? 1, confirmCancelCooldown => manager.updateSettings({ confirmCancelCooldown: Math.min(20, confirmCancelCooldown) }));
+    const confirmBox = el('div', undefined, 'wsm-cap');
+    confirmBox.append(preSendConfirm.wrap, preSendConfirmOnlyGreen.wrap, preSendConfirmSkipContinue.wrap, confirmCancelCooldown.wrap);
+
+    const priorityHint = el('small', '优先级：临时排除 / 发送前取消 > 手动冻结 > 最新用户消息命中（穿透自动冷却） > AI 高频留场豁免 > 自动冷却。', 'wsm-help');
+    coreBody.append(mainToggles, rules, capRow, keepAliveBox, confirmBox, priorityHint);
     coreCard.append(coreSummary, coreBody);
 
     let mode = 'scope';
@@ -423,6 +481,22 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
         filters.append(btn);
     }
 
+    const lightFilterBar = el('div', undefined, 'wbw-light-checks');
+    lightFilterBar.append(el('span', '显示：', 'wbw-light-checks-label'));
+    const listShowBlue = checkbox('蓝灯（常驻）', manager.settings.listShowBlue !== false, v => {
+        limits.clear();
+        userCollapsedFiltered.clear();
+        manager.updateSettings({ listShowBlue: v });
+    });
+    const listShowGreen = checkbox('绿灯（触发）', manager.settings.listShowGreen !== false, v => {
+        limits.clear();
+        userCollapsedFiltered.clear();
+        manager.updateSettings({ listShowGreen: v });
+    });
+    listShowBlue.wrap.classList.add('wbw-light-check');
+    listShowGreen.wrap.classList.add('wbw-light-check');
+    lightFilterBar.append(listShowBlue.wrap, listShowGreen.wrap);
+
     const manualKeys = new Set();
     const expanded = new Set();
     const userCollapsedFiltered = new Set();
@@ -449,8 +523,13 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
     }
 
     function visibleEntries() {
+        const showBlue = manager.settings.listShowBlue !== false;
+        const showGreen = manager.settings.listShowGreen !== false;
+        if (!showBlue && !showGreen) return [];
         const term = search.value.trim().toLocaleLowerCase();
         return manager.entries.filter(e => {
+            if (e.constant && !showBlue) return false;
+            if (!e.constant && !showGreen) return false;
             if (term && ![e.world, e.comment, ...(e.key ?? []), String(e.uid)].join(' ').toLocaleLowerCase().includes(term)) return false;
             if (filterMode === 'blocked') {
                 const s = manager.entryStatus(e);
@@ -1026,7 +1105,7 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
     const colMain = el('div', undefined, 'wsm-col wsm-col-main');
     colMain.append(coreCard, inspectCard, previewCard, insightsCard);
     const colSide = el('div', undefined, 'wsm-col wsm-col-side');
-    colSide.append(modeTabs, hint, manualActions, search, filters, toolbar, list, moreDetails);
+    colSide.append(modeTabs, hint, manualActions, search, filters, lightFilterBar, toolbar, list, moreDetails);
     const columns = el('div', undefined, 'wsm-columns');
     columns.append(colMain, colSide);
     body.append(
@@ -1067,6 +1146,18 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
         includeConstant.input.checked = manager.settings.includeConstant;
         aiTurns.input.checked = manager.settings.aiTurns;
         showFloorDetail.input.checked = manager.settings.showFloorDetail !== false;
+        userBypassCooldown.input.checked = manager.settings.userBypassCooldown !== false;
+        keepAliveEnabled.input.checked = manager.settings.keepAliveEnabled !== false;
+        keepAliveBox.dataset.active = String(Boolean(manager.settings.keepAliveEnabled !== false));
+        if (document.activeElement !== keepAliveAiMinHits.input) keepAliveAiMinHits.input.value = manager.settings.keepAliveAiMinHits ?? 2;
+        if (document.activeElement !== keepAliveExcludeTagsInput) keepAliveExcludeTagsInput.value = manager.settings.keepAliveExcludeTags ?? '';
+        preSendConfirm.input.checked = Boolean(manager.settings.preSendConfirm);
+        preSendConfirmOnlyGreen.input.checked = Boolean(manager.settings.preSendConfirmOnlyGreen);
+        preSendConfirmSkipContinue.input.checked = manager.settings.preSendConfirmSkipContinue !== false;
+        confirmBox.dataset.active = String(Boolean(manager.settings.preSendConfirm));
+        if (document.activeElement !== confirmCancelCooldown.input) confirmCancelCooldown.input.value = manager.settings.confirmCancelCooldown ?? 1;
+        listShowBlue.input.checked = manager.settings.listShowBlue !== false;
+        listShowGreen.input.checked = manager.settings.listShowGreen !== false;
         capEnabled.input.checked = manager.settings.capEnabled;
         capRow.dataset.active = String(Boolean(manager.settings.capEnabled));
         if (document.activeElement !== capLimit.input) capLimit.input.value = manager.settings.capLimit;
@@ -1234,7 +1325,9 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
     }
 
     function renderBooks() {
-        const autoOpen = Boolean(search.value.trim()) || filterMode !== 'all';
+        const showBlue = manager.settings.listShowBlue !== false;
+        const showGreen = manager.settings.listShowGreen !== false;
+        const autoOpen = Boolean(search.value.trim()) || filterMode !== 'all' || !showBlue || !showGreen;
         if (!autoOpen && lastAutoOpen) userCollapsedFiltered.clear();
         lastAutoOpen = autoOpen;
 
@@ -1247,14 +1340,20 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
         const displayWorlds = manager.bookNames.filter(world => !autoOpen || (visible.get(world)?.length ?? 0) > 0);
         const sig = !manager.bookNames.length
             ? 'empty:no-books'
-            : !displayWorlds.length
-                ? 'empty:no-match'
-                : `books:${displayWorlds.join('\0')}`;
+            : (!showBlue && !showGreen)
+                ? 'empty:no-light'
+                : !displayWorlds.length
+                    ? 'empty:no-match'
+                    : `books:${displayWorlds.join('\0')}`;
 
         if (sig !== mountedSig) {
             mountedSig = sig;
             if (!manager.bookNames.length) {
                 list.replaceChildren(el('p', '当前没有挂载世界书。请先选择角色或聊天，并挂载世界书。', 'wsm-help'));
+                return;
+            }
+            if (!showBlue && !showGreen) {
+                list.replaceChildren(el('p', '请至少勾选蓝灯或绿灯之一。', 'wsm-help'));
                 return;
             }
             if (!displayWorlds.length) {

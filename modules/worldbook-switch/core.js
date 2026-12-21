@@ -1,7 +1,29 @@
 /** Pure cooldown and per-turn green-cap rules. A round is opened by an anchor message (normally a user message). */
 export const ID = 'worldbook_switch_manager';
 export const VERSION = '1.4.0';
-export const DEFAULTS = Object.freeze({ enabled: true, automatic: true, delay: 0, cooldown: 1, includeConstant: false, aiTurns: false, capEnabled: false, capLimit: 5, capAiMinHits: 1, showFloorDetail: true, selection: {} });
+export const DEFAULTS = Object.freeze({
+    enabled: true,
+    automatic: true,
+    delay: 0,
+    cooldown: 1,
+    includeConstant: false,
+    aiTurns: false,
+    capEnabled: false,
+    capLimit: 5,
+    capAiMinHits: 1,
+    showFloorDetail: true,
+    userBypassCooldown: true,
+    keepAliveEnabled: true,
+    keepAliveAiMinHits: 2,
+    keepAliveExcludeTags: '',
+    preSendConfirm: false,
+    preSendConfirmOnlyGreen: false,
+    preSendConfirmSkipContinue: true,
+    confirmCancelCooldown: 1,
+    listShowBlue: true,
+    listShowGreen: true,
+    selection: {},
+});
 export const entryKey = (world, uid) => JSON.stringify([String(world), String(uid)]);
 export const parseKey = key => { try { const [world, uid] = JSON.parse(key); return { world, uid }; } catch { return null; } };
 export const integer = (value, min = 0) => Math.max(min, Math.min(100000, Math.trunc(Number(value) || min)));
@@ -33,6 +55,16 @@ export function settingsWithDefaults(value = {}) {
         capLimit: integer(value.capLimit ?? DEFAULTS.capLimit, 1),
         capAiMinHits: integer(value.capAiMinHits ?? DEFAULTS.capAiMinHits, 1),
         showFloorDetail: value.showFloorDetail ?? DEFAULTS.showFloorDetail,
+        userBypassCooldown: value.userBypassCooldown ?? DEFAULTS.userBypassCooldown,
+        keepAliveEnabled: value.keepAliveEnabled ?? DEFAULTS.keepAliveEnabled,
+        keepAliveAiMinHits: Math.min(20, integer(value.keepAliveAiMinHits ?? DEFAULTS.keepAliveAiMinHits, 1)),
+        keepAliveExcludeTags: typeof value.keepAliveExcludeTags === 'string' ? value.keepAliveExcludeTags.slice(0, 200) : DEFAULTS.keepAliveExcludeTags,
+        preSendConfirm: Boolean(value.preSendConfirm ?? DEFAULTS.preSendConfirm),
+        preSendConfirmOnlyGreen: Boolean(value.preSendConfirmOnlyGreen ?? DEFAULTS.preSendConfirmOnlyGreen),
+        preSendConfirmSkipContinue: value.preSendConfirmSkipContinue ?? DEFAULTS.preSendConfirmSkipContinue,
+        confirmCancelCooldown: Math.min(20, integer(value.confirmCancelCooldown ?? DEFAULTS.confirmCancelCooldown, 0)),
+        listShowBlue: value.listShowBlue ?? DEFAULTS.listShowBlue,
+        listShowGreen: value.listShowGreen ?? DEFAULTS.listShowGreen,
         delay: integer(value.delay), cooldown: integer(value.cooldown ?? 1, 1),
         selection: normalizeSelection(value.selection),
     };
@@ -177,6 +209,176 @@ function scanKeyMatches(msgCache, keys, opts) {
         }
     }
     return { count, firstPos: intervals[0][0], matchedKeys };
+}
+
+/** Public keyword matcher reusing non-overlapping interval counting across user bypass and AI keep-alive. */
+export function matchEntryKeywords(text, keys, opts = {}) {
+    if (typeof text !== 'string' || !text || !Array.isArray(keys) || !keys.length) {
+        return { count: 0, firstPos: -1, matchedKeys: [] };
+    }
+    return scanKeyMatches({ raw: text, lower: null }, keys, opts);
+}
+
+/** Parse comma/whitespace-separated XML tag names; empty string yields empty array (no stripping). */
+export function parseExcludeTags(raw) {
+    if (typeof raw !== 'string') return [];
+    const out = [];
+    const seen = new Set();
+    for (const part of raw.split(/[\s,，、;；]+/)) {
+        const cleaned = part.trim().replace(/^<\/?/, '').replace(/\/?>$/, '').trim();
+        if (!cleaned) continue;
+        if (!/^[A-Za-z0-9_:\u4e00-\u9fff-]+$/.test(cleaned)) continue;
+        const lower = cleaned.toLowerCase();
+        if (seen.has(lower)) continue;
+        seen.add(lower);
+        out.push(cleaned);
+    }
+    return out;
+}
+
+/**
+ * Strip paired `<tag ...>...</tag>` blocks for user-configured tags only.
+ * Unclosed tags are preserved safely so prose is never eaten.
+ * When `tags` is empty, returns `text` untouched.
+ */
+export function stripConfiguredXmlBlocks(text, tags) {
+    if (typeof text !== 'string' || !text || !Array.isArray(tags) || !tags.length) return String(text ?? '');
+    const tagSet = new Set(tags.map(t => String(t).toLowerCase()));
+    const escapeAttrTag = (s) => {
+        // Find matching '>' outside quotes.
+        let quote = '';
+        for (let i = s; i < text.length; i++) {
+            const ch = text[i];
+            if (quote) {
+                if (ch === quote) quote = '';
+            } else if (ch === '"' || ch === "'") {
+                quote = ch;
+            } else if (ch === '>') {
+                return i;
+            }
+        }
+        return -1;
+    };
+
+    const spans = [];
+    let pos = 0;
+    while (pos < text.length) {
+        const lt = text.indexOf('<', pos);
+        if (lt < 0) break;
+        const nextCh = text[lt + 1];
+        if (!nextCh || nextCh === '/' || nextCh === '!' || nextCh === '?') {
+            pos = lt + 1;
+            continue;
+        }
+        let nameEnd = lt + 1;
+        while (nameEnd < text.length && /[A-Za-z0-9_:\u4e00-\u9fff-]/.test(text[nameEnd])) nameEnd++;
+        const tagName = text.slice(lt + 1, nameEnd);
+        const tagLower = tagName.toLowerCase();
+        const afterName = text[nameEnd];
+        if (!tagName || !tagSet.has(tagLower) || (afterName && !/[\s/>]/.test(afterName))) {
+            pos = lt + 1;
+            continue;
+        }
+        const openGt = escapeAttrTag(nameEnd);
+        if (openGt < 0) break;
+        // Self-closing tag: skip block safely.
+        if (text[openGt - 1] === '/') {
+            spans.push([lt, openGt + 1]);
+            pos = openGt + 1;
+            continue;
+        }
+        // Scan forward for matching closing tag, tracking same-name nesting.
+        let depth = 1;
+        let scan = openGt + 1;
+        let closeEnd = -1;
+        while (scan < text.length) {
+            const nextLt = text.indexOf('<', scan);
+            if (nextLt < 0) break;
+            if (text[nextLt + 1] === '/') {
+                let cEnd = nextLt + 2;
+                while (cEnd < text.length && /[A-Za-z0-9_:\u4e00-\u9fff-]/.test(text[cEnd])) cEnd++;
+                const cName = text.slice(nextLt + 2, cEnd).toLowerCase();
+                const cGt = text.indexOf('>', cEnd);
+                if (cName === tagLower && cGt >= 0 && text.slice(cEnd, cGt).trim() === '') {
+                    depth--;
+                    if (depth === 0) {
+                        closeEnd = cGt + 1;
+                        break;
+                    }
+                    scan = cGt + 1;
+                    continue;
+                }
+            } else if (text[nextLt + 1] !== '!' && text[nextLt + 1] !== '?') {
+                let oEnd = nextLt + 1;
+                while (oEnd < text.length && /[A-Za-z0-9_:\u4e00-\u9fff-]/.test(text[oEnd])) oEnd++;
+                const oName = text.slice(nextLt + 1, oEnd).toLowerCase();
+                const chAfter = text[oEnd];
+                if (oName === tagLower && (!chAfter || /[\s/>]/.test(chAfter))) {
+                    const oGt = escapeAttrTag(oEnd);
+                    if (oGt >= 0 && text[oGt - 1] !== '/') {
+                        depth++;
+                        scan = oGt + 1;
+                        continue;
+                    }
+                }
+            }
+            scan = nextLt + 1;
+        }
+        if (closeEnd >= 0) {
+            spans.push([lt, closeEnd]);
+            pos = closeEnd;
+        } else {
+            // Unclosed tag: leave untouched to avoid swallowing prose.
+            pos = openGt + 1;
+        }
+    }
+
+    if (!spans.length) return text;
+    let out = '';
+    let cursor = 0;
+    for (const [start, end] of spans) {
+        out += text.slice(cursor, start) + ' ';
+        cursor = end;
+    }
+    out += text.slice(cursor);
+    return out;
+}
+
+/**
+ * Partition confirmed managed injections into entries that enter cooldown vs entries kept alive
+ * because the AI reply mentioned them at least `keepAliveAiMinHits` non-overlapping times.
+ */
+export function evaluateKeepAlive(injectedEntries, replyText, settings, defaults = {}) {
+    const enabled = Boolean(settings?.enabled && settings?.automatic && settings?.keepAliveEnabled);
+    const minHits = Math.min(20, integer(settings?.keepAliveAiMinHits ?? DEFAULTS.keepAliveAiMinHits, 1));
+    if (!enabled || !Array.isArray(injectedEntries) || !injectedEntries.length) {
+        return { toCooldown: injectedEntries ?? [], keptAlive: [] };
+    }
+    const tags = parseExcludeTags(settings?.keepAliveExcludeTags ?? '');
+    const scannedText = tags.length ? stripConfiguredXmlBlocks(replyText, tags) : String(replyText ?? '');
+    const toCooldown = [];
+    const keptAlive = [];
+    for (const e of injectedEntries) {
+        const opts = {
+            caseSensitive: e.caseSensitive ?? defaults.caseSensitive ?? false,
+            matchWholeWords: e.matchWholeWords ?? defaults.matchWholeWords ?? false,
+        };
+        const { count, matchedKeys } = matchEntryKeywords(scannedText, e.key, opts);
+        if (count >= minHits) {
+            keptAlive.push({
+                world: String(e.world),
+                uid: String(e.uid),
+                title: entryDisplayTitle(e),
+                constant: Boolean(e.constant),
+                aiHits: count,
+                minRequired: minHits,
+                matchedKeys: matchedKeys.slice(0, 4),
+            });
+        } else {
+            toCooldown.push(e);
+        }
+    }
+    return { toCooldown, keptAlive };
 }
 
 export function entryDisplayTitle(entry) {

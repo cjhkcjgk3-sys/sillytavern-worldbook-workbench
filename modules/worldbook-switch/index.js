@@ -2,6 +2,7 @@ import { supportedVersion, isCompatibleVersion } from './core.js';
 import { Manager } from './controller.js';
 import { createAdapter } from './host-adapter.js';
 import { isReply } from './timeline.js';
+import { openPreSendConfirmDialog } from './confirm-dialog.js';
 import { mountUI, renderFloorInspectionView } from './ui.js';
 
 function detectStandaloneSwitchManager() {
@@ -78,6 +79,7 @@ export async function mount(modCtx) {
             isCurrent: modCtx.isCurrent,
             track: modCtx.track,
             storage: modCtx.hostApis?.storage ?? globalThis.localStorage,
+            confirmBeforeSend: modCtx.hostApis?.confirmBeforeSend ?? (hasDom ? openPreSendConfirmDialog : null),
         },
     );
     manager.hostVersion = hostVersion;
@@ -103,6 +105,8 @@ export async function mount(modCtx) {
             if (skipped > 0 || info.capOn) { parts.push(`跳过${skipped}`); segments.push({ text: `跳过${skipped}`, kind: 'quota' }); }
             if (info.unconfirmed.length > 0) { parts.push(`待确认${info.unconfirmed.length}`); segments.push({ text: `待确认${info.unconfirmed.length}`, kind: 'pending' }); }
             if (info.preFiltered.length > 0) { parts.push(`冷却/冻结${info.preFiltered.length}`); segments.push({ text: `冷却/冻结${info.preFiltered.length}`, kind: 'cool' }); }
+            if (info.keptAlive?.length > 0) { parts.push(`留场${info.keptAlive.length}`); segments.push({ text: `留场${info.keptAlive.length}`, kind: 'inject' }); }
+            if (info.confirmCancelled?.length > 0) { parts.push(`取消${info.confirmCancelled.length}`); segments.push({ text: `取消${info.confirmCancelled.length}`, kind: 'pending' }); }
             if (info.status !== 'ok') { parts.push('部分未知'); segments.push({ text: '部分未知', kind: 'unknown' }); }
             return {
                 label: `世界书 ${parts.join(' · ')}`,
