@@ -5,16 +5,22 @@ import path from 'node:path';
 import test from 'node:test';
 import zlib from 'node:zlib';
 import { createWorkbenchKernel } from '../../core/kernel.js';
+import { createPortraitsBridge } from '../../core/portraits-bridge.js';
 import { createPortraitsStoreController } from '../../server-plugins/wbw-portraits-store/index.mjs';
 import {
+    buildFlatPreviewList,
     computeBoardLayout,
     computeTightCropBox,
     createPortraitSessionTracker,
     DEFAULT_PORTRAIT_HINT,
     DEFAULT_SETTINGS,
+    filterAndSortCharacters,
     findCharacterForImport,
+    formatBatchRosterName,
     hasWholeWordMatch,
     injectEphemeralPortraits,
+    listWorksFromManifest,
+    matchCharacterForBatchName,
     matchCharactersInText,
     normalizeSettings,
     parsePortraitFilename,
@@ -425,4 +431,120 @@ test('wbw-portraits-store：归一化 image/jpg 与 image/x-png MIME 别名', ()
     } finally {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
+});
+
+test('立绘浏览筛选、方案A连续预览队列、跨模块批量制卡匹配与 portraitsBridge 暂存队列', async () => {
+    const manifest = {
+        characters: {
+            c1: {
+                id: 'c1',
+                name: '企业',
+                aliases: ['Enterprise'],
+                work: '碧蓝航线',
+                defaultSkinId: 's_def',
+                skins: {
+                    s_def: { id: 's_def', label: '原皮', width: 1000, height: 1400, bytes: 90000, updatedAt: 10 },
+                    s_dress: { id: 's_dress', label: '礼服', width: 1200, height: 1600, bytes: 110000, updatedAt: 20 },
+                },
+            },
+            c2: {
+                id: 'c2',
+                name: '光辉',
+                aliases: [],
+                work: '碧蓝航线',
+                defaultSkinId: 's_g',
+                skins: {
+                    s_g: { id: 's_g', label: '原皮', width: 900, height: 1200, bytes: 80000, updatedAt: 30 },
+                },
+            },
+            c3: {
+                id: 'c3',
+                name: ' enterprise-alt ',
+                aliases: ['企业'],
+                work: '其他作品',
+                defaultSkinId: 's_o',
+                skins: {
+                    s_o: { id: 's_o', label: '默认', width: 800, height: 1000, bytes: 70000, updatedAt: 40 },
+                },
+            },
+            c4: {
+                id: 'c4',
+                name: '拉菲',
+                aliases: [],
+                work: '碧蓝航线',
+                defaultSkinId: 's_l1',
+                skins: {
+                    s_l1: { id: 's_l1', label: '原皮', width: 800, height: 1000, bytes: 70000, updatedAt: 50 },
+                },
+            },
+            c5: {
+                id: 'c5',
+                name: '拉菲',
+                aliases: [],
+                work: '测试作品',
+                defaultSkinId: 's_l2',
+                skins: {
+                    s_l2: { id: 's_l2', label: '原皮', width: 800, height: 1000, bytes: 70000, updatedAt: 60 },
+                },
+            },
+        },
+    };
+
+    assert.deepEqual(listWorksFromManifest(manifest), ['碧蓝航线', '测试作品', '其他作品']);
+    assert.deepEqual(filterAndSortCharacters(manifest, { query: '礼服' }).map(c => c.id), ['c1']);
+    assert.deepEqual(filterAndSortCharacters(manifest, { work: '碧蓝航线', query: '光辉' }).map(c => c.id), ['c2']);
+
+    const alChars = filterAndSortCharacters(manifest, { work: '碧蓝航线' });
+    const flat = buildFlatPreviewList(alChars, { getActiveSkinId: ch => ch.id === 'c1' ? 's_dress' : ch.defaultSkinId });
+    assert.equal(flat.length, 4);
+    assert.equal(flat[0].charId, 'c2'); // 光辉
+    assert.equal(flat[2].charId, 'c1'); // 企业
+    assert.equal(flat[2].skinId, 's_dress'); // Active skin placed first!
+    assert.equal(flat[3].skinId, 's_def');
+
+    // Batch name matching
+    assert.equal(matchCharacterForBatchName(manifest, '企业').item?.charId, 'c1');
+    assert.equal(matchCharacterForBatchName(manifest, '[碧蓝航线] 企业').item?.skinId, 's_def');
+    assert.equal(matchCharacterForBatchName(manifest, '碧蓝航线·企业（礼服）').item?.skinId, 's_dress');
+    assert.equal(matchCharacterForBatchName(manifest, '企业', { preferredSkinId: 's_dress' }).item?.skinId, 's_dress');
+    assert.equal(matchCharacterForBatchName(manifest, '拉菲').status, 'ambiguous');
+    assert.equal(matchCharacterForBatchName(manifest, '[测试作品] 拉菲').item?.charId, 'c5');
+    assert.equal(matchCharacterForBatchName(manifest, '企业（不存在皮肤）').status, 'none');
+
+    assert.equal(formatBatchRosterName(manifest, manifest.characters.c2), '光辉');
+    assert.equal(formatBatchRosterName(manifest, manifest.characters.c4), '[碧蓝航线] 拉菲');
+
+    // portraitsBridge queue & lifecycle
+    const bridge = createPortraitsBridge();
+    const ac1 = new AbortController();
+    const queued = bridge.enqueueBatchRole({ name: '企业', skinId: 's_dress', skinLabel: '礼服' });
+    assert.equal(queued.status, 'queued_pending_module');
+
+    const received = [];
+    const ac2 = new AbortController();
+    bridge.registerBatchEnqueuer((item) => {
+        received.push(item);
+        return { status: 'enqueued', name: item.name };
+    }, ac2.signal);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].name, '企业');
+    assert.equal(received[0].skinId, 's_dress');
+
+    let changedCount = 0;
+    bridge.onChange(() => { changedCount += 1; });
+    bridge.registerProvider({
+        getSummary: () => ({ charCount: 1, skinCount: 2, backend: 'server' }),
+        getManifest: () => manifest,
+        matchByName: (n, o) => matchCharacterForBatchName(manifest, n, o),
+        resolveRequestImage: async () => ({ path: '/api/plugins/wbw-portraits-store/characters/c1/skins/s_def/raw', skipImageExists: true }),
+    }, ac1.signal);
+    assert.equal(bridge.isAvailable(), true);
+    assert.equal(changedCount, 1);
+    assert.equal((await bridge.resolveRequestImage('企业')).skipImageExists, true);
+
+    ac1.abort();
+    assert.equal(bridge.isAvailable(), false);
+    assert.equal(changedCount, 2);
+    ac2.abort();
+    assert.equal(bridge.hasBatchTarget(), false);
 });

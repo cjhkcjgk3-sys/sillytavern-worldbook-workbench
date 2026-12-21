@@ -762,3 +762,205 @@ export function computeBoardLayout(cropW, cropH, insetBox = null, { maxLongSide 
         insetRect: { dx: bw + gap, dy: insetDy, dw: iw, dh: ih },
     };
 }
+
+function normKey(s) {
+    return String(s ?? '')
+        .normalize('NFKC')
+        .replace(/[\s·•・　]+/g, '')
+        .toLowerCase();
+}
+
+export function listWorksFromManifest(manifest) {
+    const works = new Set();
+    for (const ch of Object.values(manifest?.characters || {})) {
+        const w = String(ch?.work ?? '').trim();
+        if (w) works.add(w);
+    }
+    return [...works].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+}
+
+export function filterAndSortCharacters(manifest, { query = '', work = '' } = {}) {
+    const needle = String(query ?? '').normalize('NFKC').trim().toLowerCase();
+    const compactNeedle = normKey(needle);
+    const workFilter = String(work ?? '').trim();
+    const out = [];
+    for (const ch of Object.values(manifest?.characters || {})) {
+        if (workFilter && (ch.work || '') !== workFilter) continue;
+        if (needle) {
+            const hay = [
+                ch.name,
+                ch.work,
+                ...(Array.isArray(ch.aliases) ? ch.aliases : []),
+                ...Object.values(ch.skins || {}).map(s => s.label),
+            ]
+                .filter(Boolean)
+                .join('\n')
+                .normalize('NFKC')
+                .toLowerCase();
+            if (!hay.includes(needle) && (!compactNeedle || !normKey(hay).includes(compactNeedle))) continue;
+        }
+        out.push(ch);
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    return out;
+}
+
+/**
+ * Option A continuous preview list: every skin of every character in filtered order,
+ * putting each character's active/default skin first so browsing lands naturally on it.
+ */
+export function buildFlatPreviewList(characters = [], { getActiveSkinId = null } = {}) {
+    const entries = [];
+    for (const ch of characters) {
+        const skinsObj = ch?.skins || {};
+        const skinIds = Object.keys(skinsObj);
+        if (!skinIds.length) continue;
+        const preferred = getActiveSkinId?.(ch) || ch.defaultSkinId || skinIds[0];
+        const orderedIds = [
+            ...(skinsObj[preferred] ? [preferred] : []),
+            ...skinIds.filter(id => id !== preferred).sort((a, b) => {
+                const sa = skinsObj[a]?.label || a;
+                const sb = skinsObj[b]?.label || b;
+                return sa.localeCompare(sb, 'zh-CN');
+            }),
+        ];
+        for (const sid of orderedIds) {
+            const s = skinsObj[sid];
+            entries.push({
+                charId: ch.id,
+                charName: ch.name,
+                work: ch.work || '',
+                skinId: sid,
+                skinLabel: s.label || sid,
+                isDefault: sid === ch.defaultSkinId,
+                width: Number(s.width) || 0,
+                height: Number(s.height) || 0,
+                bytes: Number(s.bytes) || 0,
+                hasFaceInset: Boolean(s.hasFaceInset),
+            });
+        }
+    }
+    return entries;
+}
+
+/**
+ * Resolve a roster name from `role_card_batch` against the `wbw-portraits` manifest.
+ * Supports: `企业`, `[碧蓝航线] 企业`, `碧蓝航线·企业`, `企业（礼服）`, and aliases.
+ */
+export function matchCharacterForBatchName(manifest, rawName, { preferredSkinId = '' } = {}) {
+    const raw = String(rawName ?? '').normalize('NFKC').trim();
+    if (!raw) return { status: 'none', item: null, reason: '角色名为空' };
+    const chars = Object.values(manifest?.characters || {});
+    if (!chars.length) return { status: 'none', item: null, reason: '立绘图库为空' };
+
+    let workHint = '';
+    let body = raw;
+    const bracketMatch = body.match(/^\[([^\]]+)\]\s*(.+)$/);
+    if (bracketMatch) {
+        workHint = bracketMatch[1].trim();
+        body = bracketMatch[2].trim();
+    } else if (/^[^·•・]+[·•・].+$/.test(body) && !body.includes('·META') && !body.includes('·改')) {
+        const parts = body.split(/[·•・]/);
+        const maybeWork = parts[0].trim();
+        const hasWork = chars.some(c => c.work && normKey(c.work) === normKey(maybeWork));
+        if (hasWork) {
+            workHint = maybeWork;
+            body = parts.slice(1).join('·').trim();
+        }
+    }
+
+    let skinHint = '';
+    const noteMatch = body.match(/^(.+?)[（(]([^()（）]+)[）)]$/);
+    let baseName = body;
+    if (noteMatch) {
+        const candidateNote = noteMatch[2].trim();
+        // Keep META/II/etc. part of ship names if an exact character exists with that full name!
+        const exactWithNote = chars.some(c => normKey(c.name) === normKey(body) || (c.aliases || []).some(a => normKey(a) === normKey(body)));
+        if (!exactWithNote) {
+            baseName = noteMatch[1].trim();
+            skinHint = candidateNote;
+        }
+    }
+
+    const fullKey = normKey(body);
+    const baseKey = normKey(baseName);
+    const workKey = normKey(workHint);
+
+    let matches = chars.filter(c => {
+        if (workKey && c.work && normKey(c.work) !== workKey) return false;
+        const names = [c.name, ...(Array.isArray(c.aliases) ? c.aliases : [])].map(normKey);
+        return names.includes(fullKey) || names.includes(baseKey);
+    });
+
+    if (!matches.length && workKey) {
+        return { status: 'none', item: null, reason: `立绘图库中无作品「${workHint}」的「${baseName}」` };
+    }
+    if (matches.length > 1) {
+        const exactNameOnly = matches.filter(c => normKey(c.name) === fullKey || normKey(c.name) === baseKey);
+        if (exactNameOnly.length === 1) matches = exactNameOnly;
+    }
+    if (matches.length > 1) {
+        return {
+            status: 'ambiguous',
+            item: null,
+            reason: `立绘图库中有 ${matches.length} 个同名角色（${matches.map(c => c.work ? `[${c.work}] ${c.name}` : c.name).join('、')}）`,
+        };
+    }
+    if (!matches.length) {
+        return { status: 'none', item: null, reason: '立绘图库未匹配到该角色' };
+    }
+
+    const ch = matches[0];
+    const skinsObj = ch.skins || {};
+    const skinIds = Object.keys(skinsObj);
+    if (!skinIds.length) {
+        return { status: 'none', item: null, reason: `「${ch.name}」尚无可用皮肤立绘` };
+    }
+
+    let chosenSkinId = '';
+    if (preferredSkinId && skinsObj[preferredSkinId]) {
+        chosenSkinId = preferredSkinId;
+    } else if (skinHint) {
+        const skKey = normKey(skinHint);
+        const exactSkin = skinIds.find(id => normKey(skinsObj[id]?.label) === skKey);
+        const subSkin = exactSkin || skinIds.find(id => normKey(skinsObj[id]?.label).includes(skKey));
+        if (!subSkin) {
+            return { status: 'none', item: null, reason: `「${ch.name}」没有皮肤「${skinHint}」` };
+        }
+        chosenSkinId = subSkin;
+    } else {
+        chosenSkinId = (ch.defaultSkinId && skinsObj[ch.defaultSkinId]) ? ch.defaultSkinId : skinIds[0];
+    }
+
+    const skin = skinsObj[chosenSkinId];
+    return {
+        status: 'matched',
+        char: ch,
+        skin,
+        item: {
+            charId: ch.id,
+            charName: ch.name,
+            work: ch.work || '',
+            skinId: chosenSkinId,
+            skinLabel: skin.label || chosenSkinId,
+            name: ch.name,
+            fileName: `${ch.name}_${skin.label || chosenSkinId}`,
+            width: Number(skin.width) || 0,
+            height: Number(skin.height) || 0,
+            bytes: Number(skin.bytes) || 0,
+            updatedAt: Number(skin.updatedAt) || 0,
+            source: 'wbw-portraits',
+            skipImageExists: true,
+        },
+        reason: '',
+    };
+}
+
+export function formatBatchRosterName(manifest, charObj) {
+    if (!charObj) return '';
+    const sameNameCount = Object.values(manifest?.characters || {}).filter(
+        c => normKey(c.name) === normKey(charObj.name),
+    ).length;
+    if (sameNameCount > 1 && charObj.work) return `[${charObj.work}] ${charObj.name}`;
+    return charObj.name;
+}

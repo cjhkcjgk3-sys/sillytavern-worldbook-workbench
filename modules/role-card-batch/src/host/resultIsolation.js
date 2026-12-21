@@ -92,7 +92,7 @@ export function createRoleResultIsolation({
         if (!mediaApi) return '当前酒馆版本没有发送图片的接口（需要 1.14 及以上）';
         if (mediaApi.canInlineImages?.() === false)
             return '酒馆不会为当前接口/模型发送图片：请确认使用 Chat Completion 接口、已打开「发送内嵌图片」，且酒馆把当前模型识别为支持识图（酒馆 1.19 的 Google AI Studio、Vertex AI 来源按型号名单判断，还不认识 gemini-4；兼容 OpenAI 的自定义来源会照常发图）';
-        if (mediaApi.imageExists && !(await mediaApi.imageExists(image.path).catch(() => true)))
+        if (!image?.skipImageExists && mediaApi.imageExists && !(await mediaApi.imageExists(image.path).catch(() => true)))
             return '图片文件不存在，可能已被删除；请清空图片库后重新导入作品 ZIP';
         return '';
     }

@@ -271,8 +271,9 @@ function createServerAdapter({ getHeaders }) {
             if (data.dataUrl) cache.set(key, data.dataUrl);
             return data.dataUrl || null;
         },
-        async getSkinPreviewUrl(charId, skinId) {
-            return `${SERVER_BASE}/characters/${encodeURIComponent(charId)}/skins/${encodeURIComponent(skinId)}/raw?t=${Date.now()}`;
+        async getSkinPreviewUrl(charId, skinId, version = '') {
+            const q = version ? `?v=${encodeURIComponent(String(version))}` : '';
+            return `${SERVER_BASE}/characters/${encodeURIComponent(charId)}/skins/${encodeURIComponent(skinId)}/raw${q}`;
         },
         async deleteSkin(charId, skinId) {
             const data = await jsonReq(

@@ -1,10 +1,15 @@
 import {
+    buildFlatPreviewList,
     buildRecentScanText,
     createPortraitSessionTracker,
     emptyManifest,
+    filterAndSortCharacters,
     findCharacterForImport,
+    formatBatchRosterName,
     injectEphemeralPortraits,
+    listWorksFromManifest,
     makeSafeId,
+    matchCharacterForBatchName,
     normalizeSettings,
     parseAliasesInput,
     parsePortraitFilename,
@@ -15,6 +20,7 @@ import {
 } from './core.js';
 import { decodeImageBlob, preprocessPortraitBlob, preprocessPortraitImage } from './preprocess.js';
 import { createPortraitStorage } from './storage.js';
+import { createPortraitViewer } from './viewer.js';
 import { parseZipEntries } from './zip-reader.js';
 
 function el(tag, text, className) {
@@ -69,7 +75,15 @@ export async function mount(modCtx) {
     const hasDom = typeof document !== 'undefined';
     const localStore = modCtx.hostApis?.storage ?? globalThis.localStorage;
     const floorBar = modCtx.hostApis?.floorBar ?? null;
+    const portraitsBridge = modCtx.hostApis?.portraitsBridge ?? null;
+    const openModuleTab = modCtx.hostApis?.openModuleTab ?? null;
     const ctx = () => modCtx.getHostContext();
+
+    let galleryQuery = '';
+    let galleryWork = '';
+    let galleryView = 'grid'; // 'grid' | 'list'
+    let galleryPage = 1;
+    const PAGE_SIZE = 24;
 
     let settings = normalizeSettings(readJsonStorage(localStore, SETTINGS_STORAGE_KEY, {}));
     const tracker = createPortraitSessionTracker({
@@ -146,6 +160,7 @@ export async function mount(modCtx) {
             if (disposed) return;
             storage = next;
             manifest = await storage.getManifest();
+            portraitsBridge?.notifyChange?.();
             setStatus(`图库就绪：${storage.label}`);
         } catch (err) {
             if (disposed) return;
@@ -655,6 +670,106 @@ export async function mount(modCtx) {
         mountTopLayerModal(box, { canClose: () => true });
     }
 
+    function sendEntryToBatch(entry) {
+        const ch = manifest.characters?.[entry?.charId];
+        const rosterName = ch ? formatBatchRosterName(manifest, ch) : String(entry?.charName ?? '').trim();
+        if (!rosterName) return;
+        const result = portraitsBridge?.enqueueBatchRole({
+            name: rosterName,
+            charId: entry.charId,
+            skinId: entry.skinId,
+            skinLabel: entry.skinLabel,
+            work: entry.work || ch?.work || '',
+        });
+        const switched = openModuleTab?.('role_card_batch');
+        if (result?.status === 'queued_pending_module' || !switched) {
+            showSendToast(`已暂存「${rosterName}」—— 请在「模块管理」启用「角色卡批量生成」，启用后自动带入名单`, { tone: 'warn', durationMs: 6500 });
+            setStatus(`已暂存「${rosterName}」，启用「角色卡批量生成」后自动带入名单。`);
+        } else {
+            showSendToast(`已送往「角色卡批量生成」：${rosterName}${entry.skinLabel ? `（${entry.skinLabel}）` : ''}`, { tone: 'ok', durationMs: 4200 });
+        }
+    }
+
+    function resolvePreviewUrl(charId, skinId) {
+        if (!storage) return Promise.resolve(null);
+        const s = manifest.characters?.[charId]?.skins?.[skinId];
+        return storage.getSkinPreviewUrl(charId, skinId, s?.updatedAt || '');
+    }
+
+    const viewer = createPortraitViewer({
+        resolveImageUrl: resolvePreviewUrl,
+        onSetActiveSkin: (entry) => {
+            tracker.setSkinOverride(scopeOf(ctx()), entry.charId, entry.skinId);
+            setStatus(`已为本聊天切换「${entry.charName}」为皮肤「${entry.skinLabel}」，下次提及将自动重发。`);
+            showSendToast(`已切换「${entry.charName}」皮肤为「${entry.skinLabel}」`, { tone: 'ok', durationMs: 3200 });
+            renderPanel();
+        },
+        onQueueResend: (entry) => {
+            tracker.setSkinOverride(scopeOf(ctx()), entry.charId, entry.skinId);
+            tracker.queueResend(scopeOf(ctx()), entry.charId);
+            setStatus(`已将「${entry.charName}（${entry.skinLabel}）」加入下一轮强制补发队列。`);
+            showSendToast(`已预约下轮补发「${entry.charName}（${entry.skinLabel}）」`, { tone: 'ok', durationMs: 3600 });
+            renderPanel();
+        },
+        onSendToBatch: portraitsBridge ? sendEntryToBatch : null,
+    });
+
+    function openGalleryPreview(filteredChars, targetCharId, targetSkinId = '') {
+        const sc = scopeOf(ctx());
+        const flat = buildFlatPreviewList(filteredChars, {
+            getActiveSkinId: (ch) => resolveEffectiveSkinId(ch, tracker.getSkinOverride(sc, ch.id)),
+        });
+        if (!flat.length) {
+            setStatus('当前筛选范围内没有可预览的图片。');
+            return;
+        }
+        let startIdx = flat.findIndex(e => e.charId === targetCharId && (!targetSkinId || e.skinId === targetSkinId));
+        if (startIdx < 0) startIdx = flat.findIndex(e => e.charId === targetCharId);
+        if (startIdx < 0) startIdx = 0;
+        viewer.open(flat, startIdx);
+    }
+
+    portraitsBridge?.registerProvider({
+        getSummary: () => {
+            const chars = Object.values(manifest.characters || {});
+            const skinCount = chars.reduce((acc, ch) => acc + Object.keys(ch.skins || {}).length, 0);
+            return { charCount: chars.length, skinCount, backend: storage?.name || '' };
+        },
+        getManifest: () => manifest,
+        matchByName: (rawName, opts) => {
+            const res = matchCharacterForBatchName(manifest, rawName, opts);
+            if (res.status !== 'matched' || !res.item) return res;
+            const item = { ...res.item };
+            if (storage?.name === 'server') {
+                const ver = item.updatedAt ? `?v=${encodeURIComponent(String(item.updatedAt))}` : '';
+                item.path = `/api/plugins/wbw-portraits-store/characters/${encodeURIComponent(item.charId)}/skins/${encodeURIComponent(item.skinId)}/raw${ver}`;
+                item.thumbPath = item.path;
+            }
+            return { ...res, item };
+        },
+        resolveRequestImage: async (rawName, opts) => {
+            if (!storage) return null;
+            const res = matchCharacterForBatchName(manifest, rawName, opts);
+            if (res.status !== 'matched' || !res.item) return null;
+            const item = { ...res.item };
+            if (storage.name === 'server') {
+                const ver = item.updatedAt ? `?v=${encodeURIComponent(String(item.updatedAt))}` : '';
+                item.path = `/api/plugins/wbw-portraits-store/characters/${encodeURIComponent(item.charId)}/skins/${encodeURIComponent(item.skinId)}/raw${ver}`;
+                item.thumbPath = item.path;
+                return item;
+            }
+            const dataUrl = await storage.getSkinDataUrl(item.charId, item.skinId);
+            if (!dataUrl) return null;
+            item.path = dataUrl;
+            return item;
+        },
+    }, modCtx.signal);
+
+    function refreshManifestAndNotify(nextManifest) {
+        manifest = nextManifest;
+        portraitsBridge?.notifyChange?.();
+    }
+
     // --- Event hooks: ephemeral injection with zero window.fetch patch ---
     const events = ctx()?.eventTypes ?? ctx()?.event_types ?? {};
     if (events.CHAT_COMPLETION_PROMPT_READY) {
@@ -1023,88 +1138,266 @@ export async function mount(modCtx) {
         batchCard.append(batchActions);
         panel.append(batchCard);
 
-        // Character & skins list
+        // Character & skins gallery browser (search + work filter + grid/list + pagination + fullscreen viewer)
         const listCard = el('div', undefined, 'wbw-card wbw-cp-card');
-        listCard.append(el('strong', `角色立绘清单（${chars.length}）`));
+        const works = listWorksFromManifest(manifest);
+        if (galleryWork && !works.includes(galleryWork)) galleryWork = '';
+        const filteredChars = filterAndSortCharacters(manifest, { query: galleryQuery, work: galleryWork });
+        const totalPages = Math.max(1, Math.ceil(filteredChars.length / PAGE_SIZE));
+        if (galleryPage > totalPages) galleryPage = totalPages;
+        if (galleryPage < 1) galleryPage = 1;
+        const pageStart = (galleryPage - 1) * PAGE_SIZE;
+        const pageChars = filteredChars.slice(pageStart, pageStart + PAGE_SIZE);
+
+        const listHead = el('div', undefined, 'wbw-module-row-head');
+        listHead.append(el('strong', `立绘浏览与清单（${filteredChars.length}/${chars.length} 角色）`));
+        const openViewerBtn = el('button', '全屏阅览（左滑/右滑）', 'menu_button');
+        openViewerBtn.type = 'button';
+        openViewerBtn.disabled = !storage || !filteredChars.length || totalSkins === 0;
+        openViewerBtn.addEventListener('click', () => {
+            const firstWithSkin = filteredChars.find(ch => Object.keys(ch.skins || {}).length > 0);
+            if (firstWithSkin) openGalleryPreview(filteredChars, firstWithSkin.id);
+        });
+        listHead.append(openViewerBtn);
+        listCard.append(listHead);
+
+        const filterBar = el('div', undefined, 'wbw-cp-filter-bar');
+        const searchInp = document.createElement('input');
+        searchInp.type = 'search';
+        searchInp.className = 'text_pole';
+        searchInp.placeholder = '搜索角色名 / 别名 / 皮肤名…';
+        searchInp.value = galleryQuery;
+        searchInp.setAttribute('aria-label', '搜索立绘角色');
+        let searchTimer = null;
+        searchInp.addEventListener('input', () => {
+            galleryQuery = searchInp.value;
+            galleryPage = 1;
+            if (searchTimer !== null) clearTimeout(searchTimer);
+            searchTimer = setTimeout(() => {
+                searchTimer = null;
+                renderPanel();
+                const ref = panel?.querySelector('[data-cp-search]');
+                if (ref) {
+                    ref.focus();
+                    try { ref.setSelectionRange(ref.value.length, ref.value.length); } catch {}
+                }
+            }, 140);
+        });
+        searchInp.dataset.cpSearch = '';
+
+        const workSel = document.createElement('select');
+        workSel.className = 'text_pole';
+        workSel.setAttribute('aria-label', '按作品筛选');
+        workSel.add(new Option(`全部作品（${chars.length}）`, ''));
+        for (const w of works) workSel.add(new Option(w, w));
+        workSel.value = galleryWork;
+        workSel.addEventListener('change', () => {
+            galleryWork = workSel.value;
+            galleryPage = 1;
+            renderPanel();
+        });
+
+        const viewBtn = el('button', galleryView === 'grid' ? '切换列表' : '切换网格', 'menu_button');
+        viewBtn.type = 'button';
+        viewBtn.addEventListener('click', () => {
+            galleryView = galleryView === 'grid' ? 'list' : 'grid';
+            renderPanel();
+        });
+
+        filterBar.append(searchInp, workSel, viewBtn);
+        listCard.append(filterBar);
+
         if (!chars.length) {
             listCard.append(el('small', '还没有登记任何角色。先在上面添加角色名，再上传 1 张或多张皮肤立绘即可试跑。', 'wbw-muted-text'));
+        } else if (!filteredChars.length) {
+            listCard.append(el('small', '没有符合当前筛选条件的角色。', 'wbw-muted-text'));
         } else {
             const pendingSet = new Set(tracker.getPendingResendList(sc));
-            for (const ch of chars.sort((a, b) => a.name.localeCompare(b.name))) {
-                const row = el('div', undefined, 'wbw-cp-char-row');
-                const top = el('div', undefined, 'wbw-module-row-head');
-                const titleWrap = el('span');
-                titleWrap.append(el('strong', ch.work ? `[${ch.work}] ${ch.name}` : ch.name));
-                if (ch.aliases?.length) titleWrap.append(el('small', `（别名：${ch.aliases.join('、')}）`, 'wbw-muted-text'));
+            const wrap = el('div', undefined, galleryView === 'grid' ? 'wbw-cp-gallery-grid' : 'wbw-cp-gallery-list');
 
+            const attachThumb = (imgNode, charId, skinId) => {
+                if (!storage || !skinId) return;
+                imgNode.loading = 'lazy';
+                imgNode.decoding = 'async';
+                imgNode.draggable = false;
+                void resolvePreviewUrl(charId, skinId).then((url) => {
+                    if (url && !disposed && imgNode.isConnected) imgNode.src = url;
+                }).catch(() => {});
+            };
+
+            for (const ch of pageChars) {
                 const skinIds = Object.keys(ch.skins || {});
                 const effSkin = resolveEffectiveSkinId(ch, tracker.getSkinOverride(sc, ch.id));
+                const skinMeta = effSkin ? ch.skins?.[effSkin] : null;
                 const sentSkin = tracker.getSentStatus(sc, ch.id);
-                const stateBadge = el('span', pendingSet.has(ch.id) ? '待本轮补发' : (sentSkin === effSkin && effSkin ? '本聊天已发' : '未发/换装待发'), 'wbw-badge');
-                stateBadge.dataset.tone = pendingSet.has(ch.id) ? 'warn' : (sentSkin === effSkin && effSkin ? 'ok' : 'muted');
-                top.append(titleWrap, stateBadge);
-                row.append(top);
+                const stateText = pendingSet.has(ch.id) ? '待补发' : (sentSkin === effSkin && effSkin ? '已发' : '未发');
+                const stateTone = pendingSet.has(ch.id) ? 'warn' : (sentSkin === effSkin && effSkin ? 'ok' : 'muted');
 
-                const ctl = el('div', undefined, 'wbw-actions');
-                if (skinIds.length) {
-                    const skinSel = document.createElement('select');
-                    skinSel.className = 'text_pole wbw-cp-skin-sel';
-                    for (const sid of skinIds) {
-                        const s = ch.skins[sid];
-                        skinSel.add(new Option(`${s.label} (${s.width}×${s.height}${s.hasFaceInset ? '·特写' : ''})`, sid, sid === effSkin, sid === effSkin));
+                if (galleryView === 'grid') {
+                    const card = el('div', undefined, 'wbw-cp-tile');
+                    const thumbBtn = el('button', undefined, 'wbw-cp-tile-thumb');
+                    thumbBtn.type = 'button';
+                    thumbBtn.disabled = !skinIds.length;
+                    thumbBtn.title = skinIds.length ? `点击放大预览：${ch.name}（${skinMeta?.label || ''}）` : '暂无立绘';
+                    if (skinIds.length && effSkin) {
+                        const imgNode = document.createElement('img');
+                        imgNode.alt = `${ch.name} - ${skinMeta?.label || ''}`;
+                        thumbBtn.append(imgNode);
+                        attachThumb(imgNode, ch.id, effSkin);
+                        thumbBtn.addEventListener('click', () => openGalleryPreview(filteredChars, ch.id, effSkin));
+                    } else {
+                        thumbBtn.append(el('span', '无图', 'wbw-muted-text'));
                     }
-                    skinSel.addEventListener('change', () => {
-                        tracker.setSkinOverride(sc, ch.id, skinSel.value);
-                        setStatus(`已为本聊天切换「${ch.name}」为皮肤「${ch.skins[skinSel.value]?.label || skinSel.value}」，下次提及将自动重发。`);
-                        renderPanel();
-                    });
-                    ctl.append(skinSel);
+                    const skinCountTag = skinIds.length > 1 ? el('span', `${skinIds.length} 皮`, 'wbw-cp-tile-count') : null;
+                    if (skinCountTag) thumbBtn.append(skinCountTag);
 
-                    const resendBtn = el('button', '本轮补发', 'menu_button');
-                    resendBtn.type = 'button';
-                    resendBtn.addEventListener('click', () => {
-                        tracker.queueResend(sc, ch.id);
-                        setStatus(`已将「${ch.name}」加入下一轮强制补发队列（仅发送 1 次）。`);
-                        renderPanel();
-                    });
-                    ctl.append(resendBtn);
+                    const meta = el('div', undefined, 'wbw-cp-tile-meta');
+                    meta.append(
+                        el('strong', ch.name, 'wbw-cp-tile-name'),
+                        el('small', `${ch.work ? `[${ch.work}] ` : ''}${skinMeta?.label || '未传皮肤'}`, 'wbw-cp-tile-sub'),
+                    );
 
-                    const delSkinBtn = el('button', '删当前皮', 'menu_button');
-                    delSkinBtn.type = 'button';
-                    delSkinBtn.addEventListener('click', async () => {
-                        if (!effSkin) return;
+                    const foot = el('div', undefined, 'wbw-cp-tile-actions');
+                    const pvBtn = el('button', '看图', 'menu_button');
+                    pvBtn.type = 'button';
+                    pvBtn.disabled = !skinIds.length;
+                    pvBtn.addEventListener('click', () => openGalleryPreview(filteredChars, ch.id, effSkin));
+
+                    const toBatchBtn = el('button', '制卡', 'menu_button');
+                    toBatchBtn.type = 'button';
+                    toBatchBtn.title = '送到「角色卡批量生成」名单并携带当前皮肤';
+                    toBatchBtn.disabled = !portraitsBridge;
+                    toBatchBtn.addEventListener('click', () => sendEntryToBatch({
+                        charId: ch.id,
+                        charName: ch.name,
+                        work: ch.work || '',
+                        skinId: effSkin || '',
+                        skinLabel: skinMeta?.label || '',
+                    }));
+
+                    const upBtn = el('button', '传皮', 'menu_button');
+                    upBtn.type = 'button';
+                    upBtn.disabled = !storage;
+                    upBtn.addEventListener('click', () => openUploadSkinModal(ch));
+
+                    foot.append(pvBtn, toBatchBtn, upBtn);
+                    card.append(thumbBtn, meta, foot);
+                    wrap.append(card);
+                } else {
+                    const row = el('div', undefined, 'wbw-cp-char-row');
+                    const top = el('div', undefined, 'wbw-cp-list-head');
+                    const thumbBtn = el('button', undefined, 'wbw-cp-row-thumb');
+                    thumbBtn.type = 'button';
+                    thumbBtn.disabled = !skinIds.length;
+                    if (skinIds.length && effSkin) {
+                        const imgNode = document.createElement('img');
+                        imgNode.alt = ch.name;
+                        thumbBtn.append(imgNode);
+                        attachThumb(imgNode, ch.id, effSkin);
+                        thumbBtn.addEventListener('click', () => openGalleryPreview(filteredChars, ch.id, effSkin));
+                    } else {
+                        thumbBtn.append(el('span', '无', 'wbw-muted-text'));
+                    }
+                    const titleWrap = el('span', undefined, 'wbw-cp-row-title');
+                    titleWrap.append(el('strong', ch.work ? `[${ch.work}] ${ch.name}` : ch.name));
+                    if (ch.aliases?.length) titleWrap.append(el('small', `（别名：${ch.aliases.join('、')}）`, 'wbw-muted-text'));
+                    const stateBadge = el('span', stateText, 'wbw-badge');
+                    stateBadge.dataset.tone = stateTone;
+                    top.append(thumbBtn, titleWrap, stateBadge);
+                    row.append(top);
+
+                    const ctl = el('div', undefined, 'wbw-actions');
+                    if (skinIds.length) {
+                        const skinSel = document.createElement('select');
+                        skinSel.className = 'text_pole wbw-cp-skin-sel';
+                        for (const sid of skinIds) {
+                            const s = ch.skins[sid];
+                            skinSel.add(new Option(`${s.label} (${s.width}×${s.height}${s.hasFaceInset ? '·特写' : ''})`, sid, sid === effSkin, sid === effSkin));
+                        }
+                        skinSel.addEventListener('change', () => {
+                            tracker.setSkinOverride(sc, ch.id, skinSel.value);
+                            setStatus(`已为本聊天切换「${ch.name}」为皮肤「${ch.skins[skinSel.value]?.label || skinSel.value}」，下次提及将自动重发。`);
+                            renderPanel();
+                        });
+                        ctl.append(skinSel);
+
+                        const pvBtn = el('button', '预览', 'menu_button');
+                        pvBtn.type = 'button';
+                        pvBtn.addEventListener('click', () => openGalleryPreview(filteredChars, ch.id, effSkin));
+                        ctl.append(pvBtn);
+
+                        const resendBtn = el('button', '本轮补发', 'menu_button');
+                        resendBtn.type = 'button';
+                        resendBtn.addEventListener('click', () => {
+                            tracker.queueResend(sc, ch.id);
+                            setStatus(`已将「${ch.name}」加入下一轮强制补发队列（仅发送 1 次）。`);
+                            renderPanel();
+                        });
+                        ctl.append(resendBtn);
+
+                        const delSkinBtn = el('button', '删当前皮', 'menu_button');
+                        delSkinBtn.type = 'button';
+                        delSkinBtn.addEventListener('click', async () => {
+                            if (!effSkin) return;
+                            try {
+                                const res = await storage.deleteSkin(ch.id, effSkin);
+                                refreshManifestAndNotify(res.manifest);
+                                renderPanel();
+                            } catch (err) {
+                                setStatus(err?.message || '删除皮肤失败。');
+                            }
+                        });
+                        ctl.append(delSkinBtn);
+                    }
+
+                    const toBatchBtn = el('button', '送去批量制卡', 'menu_button');
+                    toBatchBtn.type = 'button';
+                    toBatchBtn.disabled = !portraitsBridge;
+                    toBatchBtn.addEventListener('click', () => sendEntryToBatch({
+                        charId: ch.id,
+                        charName: ch.name,
+                        work: ch.work || '',
+                        skinId: effSkin || '',
+                        skinLabel: skinMeta?.label || '',
+                    }));
+
+                    const upBtn = el('button', '上传皮肤', 'menu_button');
+                    upBtn.type = 'button';
+                    upBtn.disabled = !storage;
+                    upBtn.addEventListener('click', () => openUploadSkinModal(ch));
+
+                    const delCharBtn = el('button', '删角色', 'menu_button');
+                    delCharBtn.type = 'button';
+                    delCharBtn.disabled = !storage;
+                    delCharBtn.addEventListener('click', async () => {
                         try {
-                            const res = await storage.deleteSkin(ch.id, effSkin);
-                            manifest = res.manifest;
+                            const res = await storage.deleteCharacter(ch.id);
+                            refreshManifestAndNotify(res.manifest);
                             renderPanel();
                         } catch (err) {
-                            setStatus(err?.message || '删除皮肤失败。');
+                            setStatus(err?.message || '删除角色失败。');
                         }
                     });
-                    ctl.append(delSkinBtn);
+
+                    ctl.append(toBatchBtn, upBtn, delCharBtn);
+                    row.append(ctl);
+                    wrap.append(row);
                 }
+            }
+            listCard.append(wrap);
 
-                const upBtn = el('button', '上传皮肤', 'menu_button');
-                upBtn.type = 'button';
-                upBtn.disabled = !storage;
-                upBtn.addEventListener('click', () => openUploadSkinModal(ch));
-
-                const delCharBtn = el('button', '删角色', 'menu_button');
-                delCharBtn.type = 'button';
-                delCharBtn.disabled = !storage;
-                delCharBtn.addEventListener('click', async () => {
-                    try {
-                        const res = await storage.deleteCharacter(ch.id);
-                        manifest = res.manifest;
-                        renderPanel();
-                    } catch (err) {
-                        setStatus(err?.message || '删除角色失败。');
-                    }
-                });
-
-                ctl.append(upBtn, delCharBtn);
-                row.append(ctl);
-                listCard.append(row);
+            if (totalPages > 1) {
+                const pager = el('div', undefined, 'wbw-cp-pager');
+                const prevP = el('button', '上一页', 'menu_button');
+                prevP.type = 'button';
+                prevP.disabled = galleryPage <= 1;
+                prevP.addEventListener('click', () => { galleryPage -= 1; renderPanel(); });
+                const nextP = el('button', '下一页', 'menu_button');
+                nextP.type = 'button';
+                nextP.disabled = galleryPage >= totalPages;
+                nextP.addEventListener('click', () => { galleryPage += 1; renderPanel(); });
+                pager.append(prevP, el('small', `第 ${galleryPage} / ${totalPages} 页 · 本页 ${pageChars.length} 角色`), nextP);
+                listCard.append(pager);
             }
         }
         panel.append(listCard);
@@ -1169,6 +1462,7 @@ export async function mount(modCtx) {
 
     function unmount() {
         disposed = true;
+        viewer.dispose();
         closeModal();
         clearSendToast();
         storage?.clearCache?.();

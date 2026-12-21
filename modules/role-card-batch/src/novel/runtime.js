@@ -42,7 +42,9 @@ export const PLUGIN_DISPLAY_NAME = '角色卡批量生成器';
 let instance = null;
 export function initNovelUI(host, options = {}) {
     if (instance) return instance;
-    const { mountTarget = null, registerInterceptor = null } = options;
+    const { mountTarget = null, registerInterceptor = null, portraitsBridge = null } = options;
+    let disposePortraitsBridge = null;
+    let disposeBatchEnqueuer = null;
     let refreshTimer;
     let disposed = false;
     let cleanupHelp = null;
@@ -61,6 +63,8 @@ export function initNovelUI(host, options = {}) {
         // 按聊天 identity 分开保存的批量任务，换新对话无缝接续、切回旧对话互不覆盖。
         roleBatches: {},
         roleImageLibrary: null,
+        usePortraitsFallback: true,
+        portraitSkinPrefs: {},
         // 已完成角色名录（全局共用）：生成名单里出现这个名字时自动跳过，避免重复生成。
         roleArchive: [],
         // 暂移角色列表（全局跨对话持久化）：手动暂移与失败/截断暂移均跨对话保留，直到放回队列或生成完成。
@@ -669,7 +673,7 @@ export function initNovelUI(host, options = {}) {
         registerInterceptor,
         getBatch: () =>
             settings.generationMode === 'role-batch' && settings.isolateRoleResult ? currentChatBatch() : null,
-        getRoleImage: (request) => {
+        getRoleImage: async (request) => {
             const batch = currentChatBatch();
             if (
                 settings.generationMode !== 'role-batch' ||
@@ -683,7 +687,19 @@ export function initNovelUI(host, options = {}) {
             const item = [...(batch.items || []), ...(batch.history || [])].find(
                 (candidate) => candidate.id === request.itemId,
             );
-            return item ? getRoleImageForRequest(item.name, settings.roleImageLibrary) : null;
+            if (!item) return null;
+            const primary = getRoleImageForRequest(item.name, settings.roleImageLibrary);
+            if (primary) return primary;
+            if (
+                !isRoleImageDisabled(item.name, settings.roleImageLibrary) &&
+                settings.usePortraitsFallback !== false &&
+                portraitsBridge?.isAvailable?.()
+            ) {
+                return await portraitsBridge.resolveRequestImage(item.name, {
+                    preferredSkinId: settings.portraitSkinPrefs?.[item.name] || '',
+                });
+            }
+            return null;
         },
         onImageSkipped: ({ taskId, image, reason }) => {
             // One non-blocking notice per batch; generation continues without the image.
@@ -1377,14 +1393,37 @@ export function initNovelUI(host, options = {}) {
         preview.classList.toggle('is-disabled', disabled);
     }
 
+    function matchCombinedRoleImage(name, library) {
+        const primary = matchRoleImage(name, library);
+        if (primary.item) return primary;
+        if (settings.usePortraitsFallback !== false && portraitsBridge?.isAvailable?.()) {
+            const fallback = portraitsBridge.matchByName(name, {
+                preferredSkinId: settings.portraitSkinPrefs?.[name] || '',
+            });
+            if (fallback?.item) return fallback;
+        }
+        return primary;
+    }
+
     function renderRoleImagePreview(preview, position) {
         const { name, image } = previewEntries[position];
         const imageElement = preview.querySelector('img');
         previewPosition = position;
         previewGestures?.reset();
-        imageElement.src = image.path;
+        if (image.path) {
+            imageElement.src = image.path;
+        } else if (image.source === 'wbw-portraits' && portraitsBridge?.isAvailable?.()) {
+            imageElement.removeAttribute('src');
+            const myPos = position;
+            void portraitsBridge.resolveRequestImage(name, { preferredSkinId: image.skinId || '' }).then((resolved) => {
+                if (resolved?.path && previewPosition === myPos) imageElement.src = resolved.path;
+            });
+        }
         imageElement.alt = name;
-        preview.querySelector('.rcb-role-image-preview-caption').textContent = image.name === name ? name : `${name} → ${image.name}`;
+        const caption = image.source === 'wbw-portraits'
+            ? `${image.work ? `[${image.work}] ` : ''}${image.charName} · ${image.skinLabel}（立绘图库）`
+            : (image.name === name ? name : `${name} → ${image.name}`);
+        preview.querySelector('.rcb-role-image-preview-caption').textContent = caption;
         preview.querySelector('[data-preview-step="-1"]').disabled = position === 0;
         preview.querySelector('[data-preview-step="1"]').disabled = position === previewEntries.length - 1;
         syncRoleImagePreviewToggle();
@@ -1407,7 +1446,7 @@ export function initNovelUI(host, options = {}) {
         const { displayIndices } = computeRoleDisplayOrder(batch, names, archive, buildParkedNameSet(batch));
         const entries = displayIndices.flatMap((rowIndex) => {
             const name = names[rowIndex];
-            const image = matchRoleImage(name, library).item;
+            const image = matchCombinedRoleImage(name, library).item;
             return image ? [{ rowIndex, name, image }] : [];
         });
         const position = entries.findIndex((entry) => entry.rowIndex === index);
@@ -1418,8 +1457,9 @@ export function initNovelUI(host, options = {}) {
     }
 
     function roleImageSlot(name, index, imageLibrary) {
-        if (!imageLibrary?.items?.length) return { sig: '', html: '' };
-        const match = matchRoleImage(name, imageLibrary);
+        const canUseFallback = settings.usePortraitsFallback !== false && portraitsBridge?.isAvailable?.();
+        if (!imageLibrary?.items?.length && !canUseFallback) return { sig: '', html: '' };
+        const match = matchCombinedRoleImage(name, imageLibrary);
         if (!match.item) {
             const label = match.status === 'ambiguous' ? '?' : '';
             return {
@@ -1428,11 +1468,14 @@ export function initNovelUI(host, options = {}) {
             };
         }
         const disabled = isRoleImageDisabled(name, imageLibrary);
-        const src = match.item.thumbPath || match.item.path;
-        const title = `${disabled ? '已设为不用图。' : ''}点击查看原图：${match.item.name}`;
+        const src = match.item.thumbPath || match.item.path || '';
+        const displayTitle = match.item.source === 'wbw-portraits'
+            ? `${match.item.charName} · ${match.item.skinLabel}（立绘图库）`
+            : match.item.name;
+        const title = `${disabled ? '已设为不用图。' : ''}点击查看原图：${displayTitle}`;
         return {
-            sig: `img|${index}|${src}|${disabled}|${match.item.name}`,
-            html: `<button type="button" class="rcb-role-thumb${disabled ? ' is-disabled' : ''}" data-index="${index}" title="${escapeAttribute(title)}" aria-label="${escapeAttribute(`${name}：${title}`)}"><img src="${escapeAttribute(src)}" alt="" loading="lazy" decoding="async" draggable="false"></button>`,
+            sig: `img|${index}|${src}|${disabled}|${displayTitle}`,
+            html: `<button type="button" class="rcb-role-thumb${disabled ? ' is-disabled' : ''}" data-index="${index}" title="${escapeAttribute(title)}" aria-label="${escapeAttribute(`${name}：${title}`)}"><img${src ? ` src="${escapeAttribute(src)}"` : ''} alt="" loading="lazy" decoding="async" draggable="false"></button>`,
         };
     }
 
@@ -1485,6 +1528,8 @@ export function initNovelUI(host, options = {}) {
         const savedSettings = resolved.settings;
         settings = Object.assign({}, defaultSettings, savedSettings);
         settings.rerollConfirm = settings.rerollConfirm !== false;
+        settings.usePortraitsFallback = settings.usePortraitsFallback !== false;
+        settings.portraitSkinPrefs = settings.portraitSkinPrefs && typeof settings.portraitSkinPrefs === 'object' ? settings.portraitSkinPrefs : {};
         // 本插件只做角色卡批量生成：忽略历史设置里的小说模式
         settings.generationMode = 'role-batch';
         const hadRoleParked = Object.hasOwn(savedSettings, 'roleParked');
@@ -1878,7 +1923,15 @@ export function initNovelUI(host, options = {}) {
         const imageCount = Array.isArray(imageLibrary?.items) ? imageLibrary.items.length : 0;
         $('#rcb-role-image-library-controls').toggle(batchMode);
         $('#rcb-role-image-library-summary').text(
-            imageCount ? `${imageLibrary.workName}：${imageCount} 张图片` : '尚未导入作品图片',
+            imageCount ? `${imageLibrary.workName}：${imageCount} 张图片` : '尚未导入作品 ZIP 图片',
+        );
+        const portraitsReady = Boolean(portraitsBridge?.isAvailable?.());
+        const portraitsInfo = portraitsReady ? portraitsBridge.getSummary() : { charCount: 0, skinCount: 0 };
+        $('#rcb-set-portraits-fallback').prop('checked', settings.usePortraitsFallback !== false);
+        $('#rcb-portraits-bridge-status').text(
+            portraitsReady
+                ? `已连通立绘图库：${portraitsInfo.charCount} 角色 / ${portraitsInfo.skinCount} 皮肤（ZIP 未命中时自动复用，零重复存储）`
+                : '立绘图库模块未启用；可在「模块管理 → 被动增强」开启「角色立绘临时挂载」',
         );
         $('#rcb-btn-role-image-import, #rcb-btn-role-image-clear, #rcb-role-image-file, #rcb-library-update-open, #rcb-library-update-restore, #rcb-library-update-cleanup').prop('disabled', busy);
         if (batchMode) renderChecklistPicker();
@@ -2243,6 +2296,8 @@ export function initNovelUI(host, options = {}) {
                                 <button type="button" id="rcb-library-update-cancel" class="menu_button">取消更新</button>
                             </div>
                             <small id="rcb-role-image-library-summary" class="rcb-hint">尚未导入作品图片</small>
+                            <label class="rcb-checkbox-label"><input type="checkbox" id="rcb-set-portraits-fallback"><span>ZIP 未命中时自动复用「角色立绘图库」（wbw-portraits）</span></label>
+                            <small id="rcb-portraits-bridge-status" class="rcb-hint"></small>
                             <div class="rcb-btn-row">
                                 <button type="button" id="rcb-btn-role-checklist-toggle" class="menu_button" style="display:none">📋 从清单添加到名单</button>
                             </div>
@@ -2887,6 +2942,11 @@ export function initNovelUI(host, options = {}) {
             void importRoleImageFile(this.files?.[0]);
         });
         $('#rcb-btn-role-image-clear').on('click', clearRoleImages);
+        $('#rcb-set-portraits-fallback').on('change', function () {
+            settings.usePortraitsFallback = Boolean(this.checked);
+            saveSettings();
+            updateUI();
+        });
         $('#rcb-library-update-open').on('click', () => {
             if (!settings.isRunning && !fileOperation) $('#rcb-library-update-file').trigger('click');
         });
@@ -2916,8 +2976,9 @@ export function initNovelUI(host, options = {}) {
         $('#rcb-role-image-preview').on('click', '.rcb-role-image-preview-toggle', function () {
             const entry = previewEntries[previewPosition];
             if (settings.isRunning || fileOperation || !entry) return;
-            const disabled = !isRoleImageDisabled(entry.name, settings.roleImageLibrary);
-            settings.roleImageLibrary = setRoleImageDisabled(entry.name, disabled, settings.roleImageLibrary);
+            const baseLib = settings.roleImageLibrary || { workName: '', workNames: [], items: [], noImageNames: [] };
+            const disabled = !isRoleImageDisabled(entry.name, baseLib);
+            settings.roleImageLibrary = setRoleImageDisabled(entry.name, disabled, baseLib);
             saveSettings();
             updateUI();
         });
@@ -3382,6 +3443,40 @@ export function initNovelUI(host, options = {}) {
             $('#rcb-time-elapsed').text(formatDuration(elapsed));
             $('#rcb-time-remaining').text(formatDuration(avg * Math.max(0, total - completed)));
         }, 1000);
+        if (portraitsBridge) {
+            disposePortraitsBridge = portraitsBridge.onChange(() => {
+                if (!disposed) updateUI();
+            });
+            const handleEnqueueFromPortraits = (payload) => {
+                if (disposed || !payload?.name) return { status: 'disposed' };
+                const name = String(payload.name).trim();
+                if (payload.skinId) {
+                    settings.portraitSkinPrefs = { ...(settings.portraitSkinPrefs || {}), [name]: payload.skinId };
+                }
+                if (settings.isRunning) {
+                    try {
+                        roleRunner.addQueueNames([name]);
+                        $('#rcb-set-prompt').val(settings.roleNames);
+                        saveSettings();
+                        updateUI();
+                        toastr.success(`已从立绘图库加入队列：${name}`);
+                        return { status: 'queued', name };
+                    } catch (err) {
+                        toastr.warning(err?.message || '加入队列失败');
+                        return { status: 'error' };
+                    }
+                }
+                const added = addNamesToRoster(settings.roleNames, [name]);
+                settings.roleNames = added.text;
+                $('#rcb-set-prompt').val(settings.roleNames);
+                roleRunner.saveInput();
+                saveSettings();
+                updateUI();
+                toastr.success(added.added.length ? `已从立绘图库加入名单：${name}` : `名单中已有「${name}」，已同步皮肤偏好`);
+                return { status: 'enqueued', name };
+            };
+            disposeBatchEnqueuer = portraitsBridge.registerBatchEnqueuer(handleEnqueueFromPortraits);
+        }
         log('扩展已加载', 'success');
     })();
 
@@ -3403,6 +3498,10 @@ export function initNovelUI(host, options = {}) {
             rosterCommitTimer = null;
             flushSettings();
             closeRoleImagePreview();
+            disposePortraitsBridge?.();
+            disposePortraitsBridge = null;
+            disposeBatchEnqueuer?.();
+            disposeBatchEnqueuer = null;
             previewGestures?.dispose();
             $('#rcb-role-image-preview').remove();
             window.removeEventListener('keydown', onPreviewKeydown, true);
