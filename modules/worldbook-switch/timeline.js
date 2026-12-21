@@ -71,6 +71,8 @@ function cleanReportItems(list) {
             if (Number.isFinite(x.cd) && x.cd > 0) out.cd = integer(x.cd);
             if (Number.isFinite(x.md) && x.md > 0) out.md = integer(x.md);
             if (Number.isFinite(x.dl) && x.dl > 0) out.dl = integer(x.dl);
+            if (x.c) out.c = 1;
+            if (x.ub) out.ub = 1;
             if (typeof x.rs === 'string' && x.rs) out.rs = x.rs.slice(0, 64);
             if (Array.isArray(x.mk) && x.mk.length) out.mk = x.mk.slice(0, 4).map(k => String(k).slice(0, 32));
             if (Array.isArray(x.hf) && x.hf.length) {
@@ -96,6 +98,8 @@ function cleanRoundReport(r) {
         cs: cleanReportItems(r.cs),
         ab: cleanReportItems(r.ab),
         pf: cleanReportItems(r.pf),
+        cc: cleanReportItems(r.cc),
+        ka: cleanReportItems(r.ka),
     };
 }
 
@@ -112,9 +116,13 @@ export function readDelta(m) {
     const d = m?.extra?.[KEY]?.d;
     if (!plain(d) || typeof d.anchor !== 'string' || !Number.isFinite(d.round) || !Array.isArray(d.inj)) return null;
     const cap = Array.isArray(d.cap) ? { cap: d.cap.filter(x => Array.isArray(x) && x.length === 2).map(([w,u]) => [String(w),String(u)]) } : {};
+    const cc = Array.isArray(d.cc) ? { cc: d.cc.filter(x => Array.isArray(x) && x.length === 2).map(([w, u]) => [String(w), String(u)]) } : {};
+    const ccCd = cc.cc ? { ccCd: Math.min(20, integer(d.ccCd ?? 1, 1)) } : {};
     const r = cleanRoundReport(d.r);
     return {
         ...cap,
+        ...cc,
+        ...ccCd,
         ...(r ? { r } : {}),
         anchor: d.anchor,
         round: d.round,
@@ -147,7 +155,10 @@ export function derive(chat, { aiTurns = false, end = chat.length, tip = -1 } = 
         const m = chat[i];
         if (snap && !m?.is_user) {
             const d = readDelta(m);
-            if (d && d.anchor === snap.id && d.round === snap.round) applyInjection(state, snap.round, d.inj, d.delay, d.cooldown);
+            if (d && d.anchor === snap.id && d.round === snap.round) {
+                applyInjection(state, snap.round, d.inj, d.delay, d.cooldown);
+                if (d.cc?.length) applyInjection(state, snap.round, d.cc, 0, d.ccCd ?? 1);
+            }
         }
         if (isAnchorAt(chat, i, end, aiTurns, tip)) { round += 1; prune(state, round); tipIndex = i; }
     }
@@ -202,11 +213,14 @@ export function writeDelta(m, d) {
     if (old && old.anchor === d.anchor && old.round === d.round) {
         const seen = new Set(old.inj.map(x => JSON.stringify(x)));
         const capSeen = new Set((old.cap ?? []).map(x => JSON.stringify(x)));
+        const ccSeen = new Set((old.cc ?? []).map(x => JSON.stringify(x)));
         const cap = old.cap || d.cap ? { cap: [...(old.cap ?? []), ...(d.cap ?? []).filter(x => !capSeen.has(JSON.stringify(x)))] } : {};
+        const ccList = old.cc || d.cc ? [...(old.cc ?? []), ...(d.cc ?? []).filter(x => !ccSeen.has(JSON.stringify(x)))] : null;
+        const ccPatch = ccList ? { cc: ccList, ccCd: d.ccCd ?? old.ccCd ?? 1 } : {};
         let mergedR;
         if (old.r || d.r) {
-            const or = old.r ?? { st: 'ok', capOn: false, ok: [], unc: [], cs: [], ab: [], pf: [] };
-            const nr = cleanRoundReport(d.r) ?? { st: 'ok', capOn: false, ok: [], unc: [], cs: [], ab: [], pf: [] };
+            const or = old.r ?? { st: 'ok', capOn: false, ok: [], unc: [], cs: [], ab: [], pf: [], cc: [], ka: [] };
+            const nr = cleanRoundReport(d.r) ?? { st: 'ok', capOn: false, ok: [], unc: [], cs: [], ab: [], pf: [], cc: [], ka: [] };
             const ok = mergeReportItems(or.ok, nr.ok);
             const okKeys = new Set(ok.map(x => JSON.stringify([x.w, x.u])));
             mergedR = {
@@ -219,12 +233,15 @@ export function writeDelta(m, d) {
                 cs: mergeReportItems(or.cs, nr.cs).filter(x => !okKeys.has(JSON.stringify([x.w, x.u]))),
                 ab: mergeReportItems(or.ab, nr.ab).filter(x => !okKeys.has(JSON.stringify([x.w, x.u]))),
                 pf: mergeReportItems(or.pf, nr.pf),
+                cc: mergeReportItems(or.cc, nr.cc).filter(x => !okKeys.has(JSON.stringify([x.w, x.u]))),
+                ka: mergeReportItems(or.ka, nr.ka),
             };
         }
         d = {
             ...old,
             ...d,
             ...cap,
+            ...ccPatch,
             ...(mergedR ? { r: mergedR } : {}),
             delay: old.delay,
             cooldown: old.cooldown,

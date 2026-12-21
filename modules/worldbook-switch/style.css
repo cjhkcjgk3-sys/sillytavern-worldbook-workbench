@@ -730,3 +730,166 @@
     font-size: 0.8rem;
     touch-action: manipulation;
 }
+
+/* ============================================================================
+   0.11.0 蓝绿灯独立双勾选框 + 发送前确认原生 <dialog> 弹窗
+   ============================================================================ */
+.wbw-light-checks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 0.75rem;
+    font-size: 0.9em;
+}
+.wbw-light-checks-label {
+    color: var(--wbw-muted, #9aa0a6);
+    font-size: 0.9em;
+    white-space: nowrap;
+}
+.wbw-light-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    margin: 0;
+    min-height: 32px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+dialog.wbw-wsm-confirm-dialog {
+    width: min(680px, calc(100vw - 16px));
+    max-width: none;
+    max-height: 90dvh;
+    margin: auto;
+    padding: 14px;
+    border-radius: 12px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+    background: var(--SmartThemeBlurTintColor, #1e1e24);
+    color: var(--SmartThemeBodyColor, #f2f2f2);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow: hidden;
+}
+dialog.wbw-wsm-confirm-dialog:not([open]) {
+    display: none;
+}
+dialog.wbw-wsm-confirm-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.62);
+}
+dialog.wbw-wsm-confirm-dialog [hidden] {
+    display: none !important;
+}
+dialog.wbw-wsm-confirm-dialog .menu_button {
+    width: auto;
+    min-height: 38px;
+    padding: 4px 12px;
+    white-space: nowrap;
+}
+.wbw-wsm-confirm-head h3 {
+    margin: 0 0 2px;
+    font-size: 1.08em;
+}
+.wbw-wsm-confirm-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+}
+.wbw-wsm-confirm-quick {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.wbw-wsm-confirm-quick .menu_button[data-active="true"] {
+    border-color: #d97706;
+    background: rgba(217, 119, 6, 0.2);
+}
+.wbw-wsm-confirm-hint {
+    display: block;
+    line-height: 1.4;
+    opacity: 0.85;
+}
+.wbw-wsm-confirm-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-right: 2px;
+}
+.wbw-wsm-confirm-section {
+    border: 1px solid rgba(128, 128, 128, 0.28);
+    border-radius: 8px;
+    padding: 8px;
+    background: rgba(128, 128, 128, 0.05);
+}
+.wbw-wsm-confirm-section-head,
+.wbw-wsm-confirm-section > summary {
+    font-weight: 600;
+    margin-bottom: 6px;
+    cursor: pointer;
+}
+.wbw-wsm-confirm-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.wbw-wsm-confirm-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 7px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(128, 128, 128, 0.25);
+    background: rgba(128, 128, 128, 0.08);
+    cursor: pointer;
+}
+.wbw-wsm-confirm-row[data-bypass="true"] {
+    border-color: rgba(217, 119, 6, 0.7);
+    background: rgba(217, 119, 6, 0.12);
+}
+.wbw-wsm-confirm-row[data-checked="false"] {
+    opacity: 0.52;
+}
+.wbw-wsm-confirm-row > input[type="checkbox"] {
+    margin-top: 3px;
+    flex: 0 0 auto;
+    width: 18px;
+    height: 18px;
+}
+.wbw-wsm-confirm-row-main {
+    min-width: 0;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.wbw-wsm-confirm-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+.wbw-wsm-confirm-foot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid rgba(128, 128, 128, 0.25);
+}
+.wbw-wsm-confirm-send {
+    font-weight: 700;
+    border-color: rgba(46, 160, 67, 0.7);
+    background: rgba(46, 160, 67, 0.22);
+}
+.wbw-wsm-confirm-abort {
+    border-color: rgba(220, 38, 38, 0.55);
+}
+.wbw-wsm-confirm-empty {
+    text-align: center;
+    padding: 16px 8px;
+}

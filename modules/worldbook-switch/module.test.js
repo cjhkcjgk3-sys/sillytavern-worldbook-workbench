@@ -4,7 +4,7 @@ import test from 'node:test';
 import { createWorkbenchKernel } from '../../core/kernel.js';
 import { createWorldbookService } from '../../core/worldbook-service.js';
 import { runWorkTurn } from '../../work-turn.js';
-import { entryKey, evaluateGreenCap } from './core.js';
+import { entryKey, evaluateGreenCap, evaluateKeepAlive, parseExcludeTags, stripConfiguredXmlBlocks } from './core.js';
 import { WSM_GUIDE_PROMPT_KEY } from './intervention.js';
 
 const SYNTHETIC_SWITCH_CASE = JSON.parse(
@@ -21,7 +21,7 @@ function deferred() {
     return { promise, resolve, reject };
 }
 
-function createSwitchTestHost({ listHook, failOnLoad = false } = {}) {
+function createSwitchTestHost({ listHook, failOnLoad = false, confirmBeforeSend = null } = {}) {
     const listenerRecords = [];
     const listenerMap = new Map();
     const lastMarked = new Set();
@@ -149,6 +149,7 @@ function createSwitchTestHost({ listHook, failOnLoad = false } = {}) {
             hostApis: {
                 worldbookSwitchAdapter,
                 worldbookSwitchHostVersion: '1.19.1',
+                ...(confirmBeforeSend ? { confirmBeforeSend } : {}),
             },
             getContext: () => hostContext,
         },
@@ -240,14 +241,35 @@ test('worldbook_switch 默认关闭时不加载，开启注册尾序事件，完
     assert.deepEqual(reply1.extra?.wsm?.d?.inj, [['测试书', '0']]);
     assert.deepEqual(reply1.extra?.wsm?.d?.cap, [['测试书', '0']]);
 
-    // Round 2: 「王城」在冷却 1 回合期内应被阻止
-    h.chat.push({ is_user: true, mes: '继续说说王城' });
+    // Round 2a: 用户未提及「王城」时，冷却 1 回合期内应被阻止
+    h.chat.push({ is_user: true, mes: '今天先休息吧。' });
     await h.emitEvent('GENERATION_STARTED', 'normal', {}, false);
-    const round2Payload = {
+    const round2Blocked = {
         all: [{ world: '测试书', uid: 0, key: ['王城'], content: '北方王城建立在雪山之巅。', disable: false, constant: false }],
     };
-    await h.emitEvent('WORLDINFO_ENTRIES_LOADED', round2Payload);
-    assert.equal(round2Payload.all[0].disable, true);
+    await h.emitEvent('WORLDINFO_ENTRIES_LOADED', round2Blocked);
+    assert.equal(round2Blocked.all[0].disable, true);
+    await h.emitEvent('GENERATION_STOPPED');
+
+    // Round 2b: 默认 userBypassCooldown=true，最新用户消息点名「王城」应穿透自动冷却
+    h.chat.push({ is_user: true, mes: '继续说说王城' });
+    await h.emitEvent('GENERATION_STARTED', 'normal', {}, false);
+    const round2Bypass = {
+        all: [{ world: '测试书', uid: 0, key: ['王城'], content: '北方王城建立在雪山之巅。', disable: false, constant: false }],
+    };
+    await h.emitEvent('WORLDINFO_ENTRIES_LOADED', round2Bypass);
+    assert.equal(round2Bypass.all[0].disable, false);
+    assert.equal(round2Bypass.all[0].__wbwUserBypassedCooldown, true);
+    await h.emitEvent('GENERATION_STOPPED');
+
+    // Round 2c: 关闭 userBypassCooldown 后，即便点名也保持拦截
+    h.extensionSettings.worldbook_switch_manager.userBypassCooldown = false;
+    await h.emitEvent('GENERATION_STARTED', 'normal', {}, false);
+    const round2NoBypass = {
+        all: [{ world: '测试书', uid: 0, key: ['王城'], content: '北方王城建立在雪山之巅。', disable: false, constant: false }],
+    };
+    await h.emitEvent('WORLDINFO_ENTRIES_LOADED', round2NoBypass);
+    assert.equal(round2NoBypass.all[0].disable, true);
 });
 
 test('worldbook_switch 关闭后立即清理监听并屏蔽迟到 refresh，保留数据且重开无重复挂载', async () => {
@@ -727,5 +749,216 @@ test('临时加入只用于启用中的正式回合，后台、预演和停用�
         await h.emitEvent('GENERATION_ENDED');
         assert.equal(manager.interventionService.hasActivePlan(scope), true);
     }
+    await h.kernel.stop();
+});
+
+test('0.11.0：最新用户消息仅穿透自动冷却（不动手动冻结、不扫历史、仍受绿灯上限约束）', async () => {
+    const h = createSwitchTestHost();
+    const s = h.extensionSettings.worldbook_switch_manager;
+    s.capEnabled = true;
+    s.capLimit = 1;
+    s.cooldown = 2;
+    s.userBypassCooldown = true;
+    s.keepAliveEnabled = false;
+    await h.kernel.start();
+    await h.kernel.setModuleEnabled('worldbook_switch', true);
+    const manager = h.kernel.getActiveInstances().find(x => x.id === 'worldbook_switch').instance.manager;
+
+    // Round 1: 注入「光辉」使之进入 2 回合自动冷却
+    h.chat.push({ is_user: true, mes: '见到光辉。' });
+    await h.emitEvent('GENERATION_STARTED', 'normal', {}, false);
+    const eGuang = { world: '碧蓝', uid: 1, comment: '光辉', key: ['光辉'], content: '光辉是皇家航母。', disable: false, constant: false };
+    await h.emitEvent('WORLDINFO_ENTRIES_LOADED', { all: [eGuang] });
+    const acc1 = new Map([['碧蓝:1', eGuang]]);
+    await h.emitEvent('WORLDINFO_SCAN_DONE', { activated: { entries: acc1 }, state: { next: 0, loopCount: 0 } });
+    await h.emitEvent('WORLD_INFO_ACTIVATED', [...acc1.values()]);
+    await h.emitEvent('CHAT_COMPLETION_SETTINGS_READY', { type: 'normal', messages: [{ role: 'system', content: '光辉是皇家航母。' }] });
+    h.chat.push({ is_user: false, mes: '她微笑着欠身。' });
+    await h.emitEvent('MESSAGE_RECEIVED', h.chat.length - 1, 'normal');
+
+    // 手动冻结「大胆」2 回合
+    assert.equal(manager.manualFreeze([entryKey('碧蓝', 2)], 2), true);
+
+    // Round 2: 用户只提「大胆」（手动冻结）不提「光辉」（上一句有光辉，绝不能因历史窗口穿透）
+    h.chat.push({ is_user: true, mes: '她真是大胆啊。' });
+    await h.emitEvent('GENERATION_STARTED', 'normal', {}, false);
+    const eG2 = { world: '碧蓝', uid: 1, comment: '光辉', key: ['光辉'], content: '光辉是皇家航母。', disable: false, constant: false };
+    const eD2 = { world: '碧蓝', uid: 2, comment: '大胆', key: ['大胆'], content: '大胆是自由鸢尾驱逐。', disable: false, constant: false };
+    await h.emitEvent('WORLDINFO_ENTRIES_LOADED', { all: [eG2, eD2] });
+    assert.equal(eG2.disable, true, '历史消息中的「光辉」不得穿透冷却');
+    assert.equal(eD2.disable, true, '手动冻结条目绝不得被用户消息穿透');
+    await h.emitEvent('GENERATION_STOPPED');
+
+    // Round 3: 最新用户消息直接点名「光辉」+「企业」(提及 2 次)，穿透冷却后仍受 capLimit=1 竞争限制
+    h.chat.push({ is_user: true, mes: '我去找光辉，顺便问企业企业。' });
+    await h.emitEvent('GENERATION_STARTED', 'normal', {}, false);
+    const eG3 = { world: '碧蓝', uid: 1, comment: '光辉', key: ['光辉'], content: '光辉是皇家航母。', disable: false, constant: false };
+    const eE3 = { world: '碧蓝', uid: 3, comment: '企业', key: ['企业'], content: '企业是白鹰航母。', disable: false, constant: false };
+    await h.emitEvent('WORLDINFO_ENTRIES_LOADED', { all: [eG3, eE3] });
+    assert.equal(eG3.disable, false);
+    assert.equal(eG3.__wbwUserBypassedCooldown, true);
+    const acc3 = new Map([['碧蓝:1', eG3], ['碧蓝:3', eE3]]);
+    await h.emitEvent('WORLDINFO_SCAN_DONE', { activated: { entries: acc3 }, state: { next: 0, loopCount: 0 } });
+    // capLimit=1，「企业」提及 2 次 > 「光辉」1 次，因此「光辉」穿透后仍被绿灯上限拦截
+    assert.equal(acc3.has('碧蓝:3'), true);
+    assert.equal(acc3.has('碧蓝:1'), false);
+    await h.emitEvent('GENERATION_STOPPED');
+
+    // Round 4: 最新用户消息只点名「光辉」-> 穿透并实际注入，楼层明细标注 userBypassed
+    h.chat.push({ is_user: true, mes: '今天只找光辉聊聊。' });
+    await h.emitEvent('GENERATION_STARTED', 'normal', {}, false);
+    const eG4 = { world: '碧蓝', uid: 1, comment: '光辉', key: ['光辉'], content: '光辉是皇家航母。', disable: false, constant: false };
+    await h.emitEvent('WORLDINFO_ENTRIES_LOADED', { all: [eG4] });
+    assert.equal(eG4.disable, false);
+    const acc4 = new Map([['碧蓝:1', eG4]]);
+    await h.emitEvent('WORLDINFO_SCAN_DONE', { activated: { entries: acc4 }, state: { next: 0, loopCount: 0 } });
+    await h.emitEvent('WORLD_INFO_ACTIVATED', [...acc4.values()]);
+    await h.emitEvent('CHAT_COMPLETION_SETTINGS_READY', { type: 'normal', messages: [{ role: 'system', content: '光辉是皇家航母。' }] });
+    h.chat.push({ is_user: false, mes: '光辉在花园等你。' });
+    const replyIdx = h.chat.length - 1;
+    await h.emitEvent('MESSAGE_RECEIVED', replyIdx, 'normal');
+
+    const info = manager.inspectFloor(replyIdx);
+    assert.equal(info.confirmed.length, 1);
+    assert.equal(info.confirmed[0].userBypassed, true);
+    assert.match(info.confirmed[0].reason, /穿透冷却/);
+    await h.kernel.stop();
+});
+
+test('0.11.0：AI 回复高频提及留场免冷却（默认 2 次、标签默认留空、可选排除标签与非重叠计数）', async () => {
+    assert.deepEqual(parseExcludeTags(''), []);
+    assert.equal(stripConfiguredXmlBlocks('<think>光辉光辉</think>光辉', []), '<think>光辉光辉</think>光辉');
+    assert.deepEqual(parseExcludeTags('think, reasoning，分析'), ['think', 'reasoning', '分析']);
+    assert.equal(stripConfiguredXmlBlocks('<think attr="a>b">光辉光辉</think>光辉', ['think']).trim(), '光辉');
+
+    const entries = [
+        { world: '碧蓝', uid: 1, comment: '光辉', key: ['光辉', '光辉级'], constant: false },
+        { world: '碧蓝', uid: 2, comment: '大胆', key: ['大胆'], constant: false },
+    ];
+    // 留空标签时直接扫正文；光辉出现 2 次免冷却，光辉级子串与光辉重叠不重复多算
+    const resDefault = evaluateKeepAlive(entries, '光辉级航母光辉缓缓驶来，大胆看了一眼。', {
+        enabled: true, automatic: true, keepAliveEnabled: true, keepAliveAiMinHits: 2, keepAliveExcludeTags: '',
+    });
+    assert.deepEqual(resDefault.keptAlive.map(x => x.title), ['光辉']);
+    assert.deepEqual(resDefault.toCooldown.map(x => x.comment), ['大胆']);
+
+    // 填写排除标签后，<think> 内出现 3 次不计入，正文仅 1 次 -> 正常进冷却
+    const resTagged = evaluateKeepAlive(entries, '<think>光辉光辉光辉</think>光辉来了。', {
+        enabled: true, automatic: true, keepAliveEnabled: true, keepAliveAiMinHits: 2, keepAliveExcludeTags: 'think',
+    });
+    assert.equal(resTagged.keptAlive.length, 0);
+    assert.equal(resTagged.toCooldown.length, 2);
+
+    // 阈值改为 3 次时，2 次不再免冷却
+    const resThreshold3 = evaluateKeepAlive(entries, '光辉看向窗外，光辉轻声叹气。', {
+        enabled: true, automatic: true, keepAliveEnabled: true, keepAliveAiMinHits: 3, keepAliveExcludeTags: '',
+    });
+    assert.equal(resThreshold3.keptAlive.length, 0);
+
+    // 端到端回合验证：commit 时免冷却条目不写入 d.inj，并记录 keptAlive 楼层明细
+    const h = createSwitchTestHost();
+    h.extensionSettings.worldbook_switch_manager.keepAliveEnabled = true;
+    h.extensionSettings.worldbook_switch_manager.keepAliveAiMinHits = 2;
+    h.extensionSettings.worldbook_switch_manager.keepAliveExcludeTags = '';
+    h.extensionSettings.worldbook_switch_manager.capEnabled = false;
+    await h.kernel.start();
+    await h.kernel.setModuleEnabled('worldbook_switch', true);
+    const manager = h.kernel.getActiveInstances().find(x => x.id === 'worldbook_switch').instance.manager;
+
+    h.chat.push({ is_user: true, mes: '光辉和大胆都在吗？' });
+    await h.emitEvent('GENERATION_STARTED', 'normal', {}, false);
+    const e1 = { world: '碧蓝', uid: 1, comment: '光辉', key: ['光辉'], content: '光辉正文。', disable: false, constant: false };
+    const e2 = { world: '碧蓝', uid: 2, comment: '大胆', key: ['大胆'], content: '大胆正文。', disable: false, constant: false };
+    await h.emitEvent('WORLDINFO_ENTRIES_LOADED', { all: [e1, e2] });
+    const acc = new Map([['碧蓝:1', e1], ['碧蓝:2', e2]]);
+    await h.emitEvent('WORLDINFO_SCAN_DONE', { activated: { entries: acc }, state: { next: 0, loopCount: 0 } });
+    await h.emitEvent('WORLD_INFO_ACTIVATED', [...acc.values()]);
+    await h.emitEvent('CHAT_COMPLETION_SETTINGS_READY', { type: 'normal', messages: [{ role: 'system', content: '光辉正文。\n大胆正文。' }] });
+    const reply = { is_user: false, mes: '光辉泡了红茶，光辉笑着请坐；大胆只点点头。' };
+    h.chat.push(reply);
+    const replyIdx = h.chat.length - 1;
+    await h.emitEvent('MESSAGE_RECEIVED', replyIdx, 'normal');
+
+    assert.deepEqual(reply.extra?.wsm?.d?.inj, [['碧蓝', '2']], '光辉提及 2 次应免冷却，仅大胆进冷却');
+    const info = manager.inspectFloor(replyIdx);
+    assert.deepEqual(info.keptAlive.map(x => [x.title, x.aiHits]), [['光辉', 2]]);
+    await h.kernel.stop();
+});
+
+test('0.11.0：发送前确认弹窗（取消绿灯进 1 回合冷却、蓝灯不冷却、整次中止、Continue 跳过与穿透高亮）', async () => {
+    let lastSnapshot = null;
+    let nextDecision = { action: 'send', uncheckedKeys: [] };
+    let stopCalled = 0;
+    const h = createSwitchTestHost({
+        confirmBeforeSend: async (snap) => {
+            lastSnapshot = snap;
+            return nextDecision;
+        },
+    });
+    const s = h.extensionSettings.worldbook_switch_manager;
+    s.preSendConfirm = true;
+    s.confirmCancelCooldown = 1;
+    s.capEnabled = false;
+    s.cooldown = 3; // 故意把全局冷却设为 3，确认取消勾选只进 1 回合冷却！
+    await h.kernel.start();
+    await h.kernel.setModuleEnabled('worldbook_switch', true);
+    const manager = h.kernel.getActiveInstances().find(x => x.id === 'worldbook_switch').instance.manager;
+    const origGetCtx = manager.context;
+    manager.context = () => ({ ...origGetCtx(), stopGeneration: () => { stopCalled += 1; } });
+
+    // 1) Continue 默认跳过弹窗
+    h.chat.push({ is_user: true, mes: '开始' });
+    await h.emitEvent('GENERATION_STARTED', 'continue', {}, false);
+    const eC = { world: '书', uid: 9, comment: '绿灯A', key: ['绿灯A'], content: '内容A', disable: false, constant: false };
+    await h.emitEvent('WORLDINFO_SCAN_DONE', { activated: { entries: new Map([['书:9', eC]]) }, state: { next: 0, loopCount: 0 } });
+    assert.equal(lastSnapshot, null, 'continue 默认应跳过确认窗');
+    await h.emitEvent('GENERATION_STOPPED');
+
+    // 2) 取消整次发送 -> 清空 accepted 并调 stopGeneration，不写入任何冷却
+    nextDecision = { action: 'abort', uncheckedKeys: [] };
+    await h.emitEvent('GENERATION_STARTED', 'normal', {}, false);
+    const accAbort = new Map([['书:9', eC]]);
+    await h.emitEvent('WORLDINFO_SCAN_DONE', { activated: { entries: accAbort }, state: { next: 0, loopCount: 0 } });
+    assert.equal(accAbort.size, 0);
+    assert.equal(stopCalled, 1);
+
+    // 3) 正常确认并取消绿灯「大胆」与蓝灯「常驻规则」-> 仅绿灯进 1 回合冷却，蓝灯不冷却
+    const eBold = { world: '碧蓝', uid: 2, comment: '大胆', key: ['大胆'], content: '大胆设定。', disable: false, constant: false };
+    const eBlue = { world: '系统', uid: 1, comment: '常驻规则', key: [], content: '规则正文。', disable: false, constant: true };
+    nextDecision = { action: 'send', uncheckedKeys: [entryKey('碧蓝', 2), entryKey('系统', 1)] };
+    h.chat.push({ is_user: true, mes: '你好大胆啊。' });
+    await h.emitEvent('GENERATION_STARTED', 'normal', {}, false);
+    await h.emitEvent('WORLDINFO_ENTRIES_LOADED', { all: [eBold, eBlue] });
+    const accSend = new Map([['碧蓝:2', eBold], ['系统:1', eBlue]]);
+    await h.emitEvent('WORLDINFO_SCAN_DONE', { activated: { entries: accSend }, state: { next: 0, loopCount: 0 } });
+    assert.equal(accSend.size, 0);
+    await h.emitEvent('CHAT_COMPLETION_SETTINGS_READY', { type: 'normal', messages: [{ role: 'user', content: '你好大胆啊。' }] });
+    const reply = { is_user: false, mes: '收到，继续剧情。' };
+    h.chat.push(reply);
+    const rIdx = h.chat.length - 1;
+    await h.emitEvent('MESSAGE_RECEIVED', rIdx, 'normal');
+
+    assert.deepEqual(reply.extra?.wsm?.d?.cc, [['碧蓝', '2']]);
+    assert.equal(reply.extra?.wsm?.d?.ccCd, 1, '取消勾选默认只进 1 回合冷却，而非全局 3 回合');
+    const info = manager.inspectFloor(rIdx);
+    assert.equal(info.confirmCancelled.length, 2);
+
+    // 下一回合（未提「大胆」）：「大胆」在 1 回合冷却期应被拦截，「常驻规则」仍可用
+    h.chat.push({ is_user: true, mes: '往港口走。' });
+    await h.emitEvent('GENERATION_STARTED', 'normal', {}, false);
+    const eBoldNext = { world: '碧蓝', uid: 2, comment: '大胆', key: ['大胆'], content: '大胆设定。', disable: false, constant: false };
+    const eBlueNext = { world: '系统', uid: 1, comment: '常驻规则', key: [], content: '规则正文。', disable: false, constant: true };
+    await h.emitEvent('WORLDINFO_ENTRIES_LOADED', { all: [eBoldNext, eBlueNext] });
+    assert.equal(eBoldNext.disable, true, '取消勾选的绿灯条目下回合应处于 1 回合冷却');
+    assert.equal(eBlueNext.disable, false, '取消勾选的蓝灯常驻条目不应进入冷却');
+    await h.emitEvent('GENERATION_STOPPED');
+
+    // 再往后一回合（冷却已过）：1 回合冷却自动解除
+    h.chat.push({ is_user: false, mes: '到了港口。' });
+    h.chat.push({ is_user: true, mes: '四处看看。' });
+    await h.emitEvent('GENERATION_STARTED', 'normal', {}, false);
+    const eBoldAfter = { world: '碧蓝', uid: 2, comment: '大胆', key: ['大胆'], content: '大胆设定。', disable: false, constant: false };
+    await h.emitEvent('WORLDINFO_ENTRIES_LOADED', { all: [eBoldAfter] });
+    assert.equal(eBoldAfter.disable, false, '1 回合轻冷却后应自动恢复');
     await h.kernel.stop();
 });

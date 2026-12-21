@@ -223,3 +223,14 @@
 
 - 修复「大书分片与极速检索」（`worldbook_shard_fast`）导致原世界书切书后条目全空、无法展开的问题：SillyTavern `FilterHelper.applyFilters()` 以无 `this` 方式调用 `Object.values(this.filterFunctions)`，此前替换的 `wbwFastWiSearch` 未绑定 `filterObj` 且直接读取 `this.filterData` / `this.cacheScores`，严格模式下抛出 `TypeError: Cannot read properties of undefined (reading 'filterData')` 并中断列表渲染；现已改为直接引用 `filterObj` 并显式 `.bind(filterObj)`。
 - 回归测试改为模拟宿主 `Object.values(filterFunctions).reduce((d, fn) => fn(d), data)` 的无 `this` 调用路径，同时覆盖空检索词切书与有检索词筛选记分两种场景。
+
+## 0.11.0（2026-12-21，开发候选）
+
+更新人：Gemini
+
+- 「世界书自动开关」升级匹配与冷却生命周期（不改原书、沿用时间线存储并兼容旧记录）：
+  - **最新用户消息穿透自动冷却**（`userBypassCooldown`，默认开启）：仅扫描本轮 `anchor` 最新用户消息（绝不看历史窗口），命中的自动冷却条目可跳过冷却继续参与本轮防撞、绿灯上限与确认窗；**手动冻结绝不穿透**。
+  - **AI 回复高频提及留场豁免冷却**（`keepAliveEnabled`，默认开启、默认阈值 **`2` 次**，可调 `1–20`）：复用非重叠区间计数，本轮已确认注入条目在 AI 回复正文达到阈值时不启动自动冷却，并在楼层明细单独列出；**排除的 XML 思维链标签默认留空**，留空时直接统计全文，后续按需填写逗号分隔标签名即可剔除。
+  - **发送前条目确认弹窗**（`preSendConfirm`，默认关闭，可手动开关）：基于原生嵌套 `<dialog>.showModal()` 渲染（不被工作台或酒馆顶层遮挡），突出显示 `⚡ 最新用户消息穿透冷却` 条目、默认折叠蓝灯常驻区、支持「仅绿灯/穿透条目时弹出」与「续写跳过」；取消勾选的绿灯条目回复成功后默认进入 **1 回合轻冷却**（可设 `0–20`，不影响全局冷却），蓝灯取消仅本轮不发不冷却；提供「取消本次发送」中止请求且不记冷却。
+- 新增 **蓝灯（常驻）/ 绿灯（触发）独立双勾选框**（按需求暂不设向量化框）：覆盖条目管理列表（与 `全部/冷却或冻结中/已勾选` 叠加生效、双空明确提示）、发送前确认弹窗及逐楼明细。
+- 基座 `core/event-bindings.js` 支持可选 `tailOrder`，确保不论模块启用先后，均按 `match-guard` → `worldbook-switch`（绿灯上限 + 发送前确认）→ `worldbook-shard-fast`（按需补填正文）顺序执行。

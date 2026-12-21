@@ -1,4 +1,4 @@
-import { ID, settingsWithDefaults, status, managed, evaluateGreenCap, entryDisplayTitle, entryKey, promptText, integer, normalizeSelection } from './core.js';
+import { ID, settingsWithDefaults, status, managed, evaluateGreenCap, evaluateKeepAlive, matchEntryKeywords, entryDisplayTitle, entryKey, promptText, integer, normalizeSelection } from './core.js';
 import {
     analyzeWatchedCharacters,
     buildPreSendPreview,
@@ -39,13 +39,14 @@ const uuid = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(3
  * are handled by SillyTavern's own message storage.
  */
 export class Manager {
-    constructor(getContext, adapter, onChange = () => {}, { onEvent = null, isCurrent = () => true, track = null, storage = null } = {}) {
+    constructor(getContext, adapter, onChange = () => {}, { onEvent = null, isCurrent = () => true, track = null, storage = null, confirmBeforeSend = null } = {}) {
         this.context = getContext;
         this.adapter = adapter;
         this.onChange = onChange;
         this.customOnEvent = onEvent;
         this.isCurrent = isCurrent;
         this.track = track;
+        this.confirmBeforeSendHandler = confirmBeforeSend;
         this.interventionService = createSwitchInterventionService({
             storage: storage ?? globalThis.localStorage,
             onChange: () => this.touch(),
@@ -253,6 +254,7 @@ export class Manager {
         }
         this.pending = { id: uuid(), type, chat: this.chatIdentity, phase: 'collecting', locked: false, committed: null, target: null, swipeFrom: 0, anchor: null, round: 0, base: null, filterState: null,
             activated: new Map(), activatedAll: new Map(), injected: new Map(), unconfirmed: new Map(), capChosen: new Map(),
+            userBypassed: new Map(), confirmCancelled: new Map(), confirmCancelCooldownKeys: new Map(), keptAlive: [], confirmDone: false,
             provisionalPreFilter: null, confirmedPreFilter: null, provisionalCapStage: null, confirmedCapStage: null,
             capStageSeen: false, tainted: false, stopped: false, ended: false, nested: 0, toolContinuation: false, cache: null };
         this.touch();
@@ -302,6 +304,10 @@ export class Manager {
         const bypassSet = new Set(activePlan?.remainingRounds > 0 ? activePlan.bypassCooldownKeys : []);
         const forceAddObj = activePlan?.remainingRounds > 0 ? (activePlan.forceAdd ?? {}) : {};
 
+        const scanOpts = this.adapter.scanOptions?.() ?? {};
+        const latestUserText = (tracked?.anchor?.is_user && !tracked.stopped && this.settings.userBypassCooldown)
+            ? String(tracked.anchor.mes ?? '')
+            : '';
         const pfMap = new Map();
         const surviving = [];
         for (const entries of Object.values(payload)) {
@@ -310,6 +316,8 @@ export class Manager {
                 if (!e) continue;
                 const k = entryKey(e.world, e.uid);
                 const wasDisabled = Boolean(e.disable);
+                delete e.__wbwUserBypassedCooldown;
+                delete e.__wbwUserBypassMatchedKeys;
                 if (excludeSet.has(k)) {
                     e.disable = true;
                     if (!pfMap.has(k)) {
@@ -317,6 +325,7 @@ export class Manager {
                             w: String(e.world),
                             u: String(e.uid),
                             t: entryDisplayTitle(e),
+                            ...(e.constant ? { c: 1 } : {}),
                             rs: '发送前干预：本轮临时排除',
                         });
                     }
@@ -332,6 +341,23 @@ export class Manager {
                 }
                 const st = status(state, this.settings, e.world, e.uid, round, Boolean(e.constant));
                 if (st.blocked && !bypassSet.has(k)) {
+                    // Latest-user message bypasses AUTO cooldown ONLY (never manual freeze!).
+                    let userBypassMatch = null;
+                    if (latestUserText && st.cooldown > 0 && st.manual === 0 && !wasDisabled) {
+                        const kwOpts = {
+                            caseSensitive: e.caseSensitive ?? scanOpts.caseSensitive ?? false,
+                            matchWholeWords: e.matchWholeWords ?? scanOpts.matchWholeWords ?? false,
+                        };
+                        const m = matchEntryKeywords(latestUserText, e.key, kwOpts);
+                        if (m.count > 0) userBypassMatch = m;
+                    }
+                    if (userBypassMatch) {
+                        e.__wbwUserBypassedCooldown = true;
+                        e.__wbwUserBypassMatchedKeys = userBypassMatch.matchedKeys.slice(0, 4);
+                        tracked?.userBypassed?.set(k, e.__wbwUserBypassMatchedKeys);
+                        surviving.push(e);
+                        continue;
+                    }
                     e.disable = true;
                     if (!wasDisabled) {
                         if (!pfMap.has(k)) {
@@ -339,6 +365,7 @@ export class Manager {
                                 w: String(e.world),
                                 u: String(e.uid),
                                 t: entryDisplayTitle(e),
+                                ...(e.constant ? { c: 1 } : {}),
                                 ...(st.cooldown > 0 ? { cd: st.cooldown } : {}),
                                 ...(st.manual > 0 ? { md: st.manual } : {}),
                                 ...(st.delay > 0 ? { dl: st.delay } : {}),
@@ -371,44 +398,131 @@ export class Manager {
         return used;
     }
     /** Official ST1.19 hook: mutate accepted Map only after native scan has finished. */
-    scanDone(args) {
-        if (!this.settings.enabled || !this.settings.capEnabled || this.capWarning) return;
+    async scanDone(args) {
+        if (!this.settings.enabled) return;
         const accepted = args?.activated?.entries;
-        if (!(accepted instanceof Map)) { this.capWarning = 'WORLDINFO_SCAN_DONE 数据不兼容，绿灯上限已停用。'; return; }
+        if (!(accepted instanceof Map)) {
+            if (this.settings.capEnabled && !this.capWarning) {
+                this.capWarning = 'WORLDINFO_SCAN_DONE 数据不兼容，绿灯上限已停用。';
+            }
+            return;
+        }
         const opts = this.adapter.scanOptions?.() ?? {};
         const maxSteps = Number(opts.maxRecursionSteps) || 0;
         if (args.state?.next !== 0 && !(maxSteps > 0 && args.state?.loopCount >= maxSteps)) return;
         const p = (this.inDryRun || this.pending?.nested) ? null : this.bind();
-        let chat = this.context().chat;
-        // Only swipe targets remain in chat while being replaced. Regenerate's target
-        // has already been removed by ST: never trim another surviving reply (A04).
-        if (p?.type === 'swipe' && p.target) {
-            const i = chat.indexOf(p.target); if (i >= 0) chat = chat.slice(0,i);
-        }
         const incomingEntries = [...accepted.values()];
         const pfFromEntries = incomingEntries.map(e => this.filterStages.get(e)).find(Boolean) ?? null;
-        const activePlan = p?.anchor && !p.stopped ? this.interventionService.getPlan(this.chatIdentity) : null;
-        const evalResult = evaluateGreenCapWithIntervention(
-            incomingEntries,
-            chat,
-            this.settings,
-            opts,
-            this.capUsed(p),
-            activePlan?.remainingRounds > 0 ? activePlan : null,
-        );
-        const dropped = new Set(evalResult.victims);
-        for (const [key,e] of accepted) if (dropped.has(e)) accepted.delete(key);
-        const stage = {
-            skipped: new Set(evalResult.victims.map(e => entryKey(e.world,e.uid))).size,
-            evalResult,
-            preFilter: pfFromEntries,
-        };
-        // Weak identity bridge: previews don't emit ACTIVATED; quiet is excluded below.
-        // Never persist a scan's provisional choices until a real reply succeeds.
-        for (const e of accepted.values()) this.capStages.set(e, stage);
-        if (p && !this.inDryRun) {
-            p.provisionalCapStage = stage;
-            if (pfFromEntries) p.provisionalPreFilter = pfFromEntries;
+
+        if (this.settings.capEnabled && !this.capWarning) {
+            let chat = this.context().chat;
+            // Only swipe targets remain in chat while being replaced. Regenerate's target
+            // has already been removed by ST: never trim another surviving reply (A04).
+            if (p?.type === 'swipe' && p.target) {
+                const i = chat.indexOf(p.target); if (i >= 0) chat = chat.slice(0, i);
+            }
+            const activePlan = p?.anchor && !p.stopped ? this.interventionService.getPlan(this.chatIdentity) : null;
+            const evalResult = evaluateGreenCapWithIntervention(
+                incomingEntries,
+                chat,
+                this.settings,
+                opts,
+                this.capUsed(p),
+                activePlan?.remainingRounds > 0 ? activePlan : null,
+            );
+            const dropped = new Set(evalResult.victims);
+            for (const [key, e] of accepted) if (dropped.has(e)) accepted.delete(key);
+            const stage = {
+                skipped: new Set(evalResult.victims.map(e => entryKey(e.world, e.uid))).size,
+                evalResult,
+                preFilter: pfFromEntries,
+            };
+            // Weak identity bridge: previews don't emit ACTIVATED; quiet is excluded below.
+            // Never persist a scan's provisional choices until a real reply succeeds.
+            for (const e of accepted.values()) this.capStages.set(e, stage);
+            if (p && !this.inDryRun) {
+                p.provisionalCapStage = stage;
+                if (pfFromEntries) p.provisionalPreFilter = pfFromEntries;
+            }
+        }
+
+        // Optional pre-send manual confirmation dialog (runs strictly before shard hydration and prompt build).
+        if (this.settings.preSendConfirm
+            && typeof this.confirmBeforeSendHandler === 'function'
+            && p?.anchor
+            && !p.stopped
+            && !p.confirmDone
+            && accepted.size > 0
+            && !(this.settings.preSendConfirmSkipContinue && p.type === 'continue')) {
+            const grouped = new Map();
+            for (const [mapKey, e] of accepted.entries()) {
+                if (!e || e.disable) continue;
+                const ek = entryKey(e.world, e.uid);
+                const isConst = Boolean(e.constant && !e.__wbwForceAdded);
+                const bypassKeys = e.__wbwUserBypassMatchedKeys ?? p.userBypassed?.get(ek) ?? [];
+                const isBypass = Boolean(e.__wbwUserBypassedCooldown || p.userBypassed?.has(ek));
+                if (!grouped.has(ek)) {
+                    grouped.set(ek, {
+                        key: ek,
+                        world: String(e.world),
+                        uid: String(e.uid),
+                        title: entryDisplayTitle(e),
+                        constant: isConst,
+                        userBypassed: isBypass,
+                        userBypassKeys: bypassKeys,
+                        forceAddedMode: e.__wbwForceAdded || null,
+                        charLen: String(e.content ?? '').length,
+                        reason: isBypass
+                            ? '本轮最新用户消息命中，已穿透自动冷却'
+                            : (e.__wbwForceAdded ? '本轮临时加入' : (isConst ? '常驻（蓝灯）' : '关键词触发')),
+                        mapKeys: [mapKey],
+                        entry: e,
+                    });
+                } else {
+                    grouped.get(ek).mapKeys.push(mapKey);
+                }
+            }
+            const items = [...grouped.values()];
+            const hasGreenOrBypass = items.some(it => !it.constant || it.userBypassed);
+            if (items.length > 0 && (!this.settings.preSendConfirmOnlyGreen || hasGreenOrBypass)) {
+                p.confirmDone = true;
+                const cancelCd = Math.min(20, integer(this.settings.confirmCancelCooldown ?? 1, 0));
+                const decision = await this.confirmBeforeSendHandler({
+                    round: p.round,
+                    cancelCooldown: cancelCd,
+                    items,
+                });
+                if (!this.isCurrent() || p.stopped) return;
+                if (decision?.action === 'abort') {
+                    accepted.clear();
+                    p.stopped = true;
+                    p.phase = 'done';
+                    try { this.context()?.stopGeneration?.(); } catch {}
+                    this.touch();
+                    return;
+                }
+                const unchecked = new Set(Array.isArray(decision?.uncheckedKeys) ? decision.uncheckedKeys : []);
+                for (const ek of unchecked) {
+                    const item = grouped.get(ek);
+                    if (!item) continue;
+                    for (const mk of item.mapKeys) accepted.delete(mk);
+                    const entersCooldown = !item.constant && cancelCd > 0 && managed(this.settings, item.world, item.uid, false);
+                    p.confirmCancelled.set(ek, {
+                        w: item.world,
+                        u: item.uid,
+                        t: item.title,
+                        ...(item.constant ? { c: 1 } : {}),
+                        ...(item.userBypassed ? { ub: 1 } : {}),
+                        ...(item.userBypassKeys?.length ? { mk: item.userBypassKeys } : {}),
+                        rs: entersCooldown
+                            ? `发送前确认取消（回复成功后冷却 ${cancelCd} 回合）`
+                            : (item.constant ? '发送前确认取消（蓝灯仅本轮不发）' : '发送前确认取消（仅本轮不发）'),
+                    });
+                    if (entersCooldown) {
+                        p.confirmCancelCooldownKeys.set(ek, [item.world, item.uid]);
+                    }
+                }
+            }
         }
     }
     activated(entries) {
@@ -441,6 +555,11 @@ export class Manager {
                     constant: Boolean(e.constant && !e.__wbwForceAdded),
                     forceAddedMode: e.__wbwForceAdded || null,
                     bypassedCooldown: Boolean(e.__wbwBypassedCooldown),
+                    userBypassed: Boolean(e.__wbwUserBypassedCooldown || p.userBypassed?.has(key)),
+                    userBypassKeys: e.__wbwUserBypassMatchedKeys ?? p.userBypassed?.get(key) ?? [],
+                    key: Array.isArray(e.key) ? e.key : [],
+                    caseSensitive: e.caseSensitive,
+                    matchWholeWords: e.matchWholeWords,
                     managed: managed(settings, e.world, e.uid, Boolean(e.constant && !e.__wbwForceAdded)),
                     rendered: this.adapter.render(e, ctx, p.cache ?? undefined),
                 });
@@ -577,6 +696,8 @@ export class Manager {
                             : '临时加入（仅补资料）· 已确认注入';
                     } else if (km?.prioritizedByIntervention) {
                         rs = `临时优先保留（排序 #${km.rank}）· 已确认注入`;
+                    } else if (e.userBypassed) {
+                        rs = `⚡ 最新用户消息穿透冷却${e.userBypassKeys?.length ? `（命中：${e.userBypassKeys.join('、')}）` : ''}${km ? ` · 排序 #${km.rank}` : ''}`;
                     } else if (e.bypassedCooldown) {
                         rs = `临时解除冷却${km ? `（排序 #${km.rank}）` : ''} · 已确认注入`;
                     } else if (e.constant) {
@@ -588,7 +709,10 @@ export class Manager {
                         w: e.world,
                         u: e.uid,
                         t: e.title,
+                        ...(e.constant ? { c: 1 } : {}),
+                        ...(e.userBypassed ? { ub: 1 } : {}),
                         ...metaFields,
+                        ...(e.userBypassed && !metaFields.mk && e.userBypassKeys?.length ? { mk: e.userBypassKeys } : {}),
                         rs,
                     });
                 } else {
@@ -597,6 +721,8 @@ export class Manager {
                         w: e.world,
                         u: e.uid,
                         t: e.title,
+                        ...(e.constant ? { c: 1 } : {}),
+                        ...(e.userBypassed ? { ub: 1 } : {}),
                         ...metaFields,
                         rs: uItem?.rs || '已获准激活，但未能确认实际写入最终请求',
                     });
@@ -628,6 +754,17 @@ export class Manager {
         }));
 
         const pf = p.confirmedPreFilter?.items ?? [];
+        const cc = [...(p.confirmCancelled?.values() ?? [])];
+        const ka = (p.keptAlive ?? []).map(item => ({
+            w: item.world,
+            u: item.uid,
+            t: item.title,
+            ...(item.constant ? { c: 1 } : {}),
+            ah: item.aiHits,
+            min: item.minRequired,
+            ...(item.matchedKeys?.length ? { mk: item.matchedKeys } : {}),
+            rs: `AI 正文提及 ${item.aiHits} 次（门槛 ≥${item.minRequired}），本轮豁免冷却`,
+        }));
         let st = 'ok';
         if (p.tainted) st = 'tainted';
         else if (settings.capEnabled && this.capWarning) st = 'no_scan_hook';
@@ -643,6 +780,8 @@ export class Manager {
             cs,
             ab,
             pf,
+            cc,
+            ka,
         };
     }
     commit(p, reply) {
@@ -662,7 +801,25 @@ export class Manager {
             writeStart(p.anchor, s);
         }
         if (draft && ctx.chatMetadata) delete ctx.chatMetadata[DRAFT];
-        const inj = p.tainted || !settings.automatic ? [] : [...p.injected.values()];
+        const rawInj = p.tainted || !settings.automatic ? [] : [...p.injected.entries()];
+        let inj = rawInj.map(([, pair]) => pair);
+        p.keptAlive = [];
+        if (rawInj.length && settings.keepAliveEnabled) {
+            const kaCandidates = rawInj
+                .map(([key, pair]) => {
+                    const meta = p.activatedAll.get(key);
+                    return meta ? { ...meta, _pair: pair } : { world: pair[0], uid: pair[1], key: [], constant: false, _pair: pair };
+                });
+            const kaRes = evaluateKeepAlive(kaCandidates, String(reply?.mes ?? ''), settings, this.adapter.scanOptions?.() ?? {});
+            inj = kaRes.toCooldown.map(x => x._pair);
+            p.keptAlive = kaRes.keptAlive;
+        }
+        const cancelCdList = p.tainted || !settings.automatic || !settings.confirmCancelCooldown
+            ? []
+            : [...(p.confirmCancelCooldownKeys?.values() ?? [])];
+        const cancelCdPatch = cancelCdList.length
+            ? { cc: cancelCdList, ccCd: Math.min(20, integer(settings.confirmCancelCooldown, 1)) }
+            : {};
         // Reservations are independent of automatic cooldown, and only successful replies commit them.
         const cap = p.capChosen.size ? { cap: [...p.capChosen.values()] } : {};
         const report = this.buildRoundReport(p);
@@ -674,7 +831,7 @@ export class Manager {
             this.lastCapSkipped = 0;
         }
         const from = reply === p.target ? p.swipeFrom : 0;
-        writeDelta(reply, { ...cap, r: report, anchor: s.id, round: p.round, inj, delay: integer(settings.delay), cooldown: integer(settings.cooldown, 1) });
+        writeDelta(reply, { ...cap, ...cancelCdPatch, r: report, anchor: s.id, round: p.round, inj, delay: integer(settings.delay), cooldown: integer(settings.cooldown, 1) });
         // Multi-choice requests (n > 1) create several swipes at once; they share this outcome.
         if (Number.isFinite(from)) writeDeltaToSwipes(reply, readDelta(reply), from);
         const prevPlan = structuredClone(this.interventionService.getPlan(this.chatIdentity));
@@ -795,6 +952,8 @@ export class Manager {
                 capSkipped: [],
                 aiBelowMin: [],
                 preFiltered: [],
+                confirmCancelled: [],
+                keptAlive: [],
             };
         }
 
@@ -827,6 +986,8 @@ export class Manager {
                 capSkipped: [],
                 aiBelowMin: [],
                 preFiltered: [],
+                confirmCancelled: [],
+                keptAlive: [],
             };
         }
 
@@ -835,6 +996,8 @@ export class Manager {
             world: item.w,
             uid: item.u,
             title: this.resolveEntryTitle(item.w, item.u, item.t),
+            constant: Boolean(item.c),
+            userBypassed: Boolean(item.ub),
             rank: item.rk ?? null,
             userHits: item.uh ?? null,
             aiHits: item.ah ?? null,
@@ -875,6 +1038,8 @@ export class Manager {
                 if (x.dl > 0) reasons.push(`延迟中（余 ${x.dl} 回合）`);
                 return decorate(x, `预过滤：${reasons.join('、') || '已拦截'}（未参与本轮命中扫描）`);
             }),
+            confirmCancelled: (r.cc ?? []).map(x => decorate(x, '发送前确认取消')),
+            keptAlive: (r.ka ?? []).map(x => decorate(x, 'AI 正文高频提及，豁免冷却')),
         };
     }
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { webcrypto } from 'node:crypto';
 import { createWorkbenchKernel } from './kernel.js';
+import { createEventBindings } from './event-bindings.js';
 import { clampPopupSize, attachPopupResize } from './popup-shell.js';
 import { createWorldbookService } from './worldbook-service.js';
 import { runWorkTurn } from '../work-turn.js';
@@ -684,4 +685,42 @@ test('getModuleStates 区分 active 与 passive 模块类型（默认 active）'
     const byId = Object.fromEntries(kernel.getModuleStates().map(s => [s.id, s]));
     assert.equal(byId.act.kind, 'active');
     assert.equal(byId.pas.kind, 'passive');
+});
+
+test('event-bindings tailOrder 保证无论启用先后都按 match-guard -> switch -> shard-fast 顺序派发', () => {
+    const map = new Map();
+    const fakeSource = {
+        on(ev, fn) {
+            if (!map.has(ev)) map.set(ev, []);
+            map.get(ev).push(fn);
+        },
+        removeListener(ev, fn) {
+            const arr = map.get(ev);
+            if (!arr) return;
+            const i = arr.indexOf(fn);
+            if (i >= 0) arr.splice(i, 1);
+        },
+        makeLast(ev, fn) {
+            this.removeListener(ev, fn);
+            this.on(ev, fn);
+        },
+    };
+    const bindings = createEventBindings(fakeSource);
+    const order = [];
+    const shard = () => order.push('shard');
+    const sw = () => order.push('switch');
+    const guard = () => order.push('match-guard');
+
+    // Intentionally register shard FIRST (highest tailOrder), then switch (0), then guard (non-tail).
+    bindings.onEvent('WORLDINFO_SCAN_DONE', shard, { last: true, tailOrder: 10 });
+    bindings.onEvent('WORLDINFO_SCAN_DONE', sw, { last: true, tailOrder: 0 });
+    bindings.onEvent('WORLDINFO_SCAN_DONE', guard);
+
+    for (const fn of map.get('WORLDINFO_SCAN_DONE')) fn();
+    assert.deepEqual(order, ['match-guard', 'switch', 'shard']);
+
+    order.length = 0;
+    bindings.offEvent('WORLDINFO_SCAN_DONE', sw);
+    for (const fn of map.get('WORLDINFO_SCAN_DONE')) fn();
+    assert.deepEqual(order, ['match-guard', 'shard']);
 });

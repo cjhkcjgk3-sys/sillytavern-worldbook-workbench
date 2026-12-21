@@ -678,9 +678,9 @@ export async function mount(modCtx) {
 
     const ctx = getCtx();
     const et = ctx?.eventTypes ?? {};
-    // Hydrate after match-guard & before/alongside prompt assembly.
+    // Hydrate strictly AFTER worldbook-switch green-cap / pre-send confirm (`tailOrder: 0`).
     if (et.WORLDINFO_SCAN_DONE) {
-        modCtx.onEvent(et.WORLDINFO_SCAN_DONE, onScanDone, { last: true });
+        modCtx.onEvent(et.WORLDINFO_SCAN_DONE, onScanDone, { last: true, tailOrder: 10 });
     }
     if (et.WORLDINFO_UPDATED) {
         modCtx.onEvent(et.WORLDINFO_UPDATED, onBookUpdated);
