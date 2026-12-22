@@ -27,6 +27,7 @@ import {
     stripCommonRootFolder,
 } from './core.js';
 import {
+    reviewQueue, reviewScope, SKIN_REVIEW_KEY,
     clearReviewState,
     formatReviewReport,
     getCharacterReviewSummary,
@@ -590,7 +591,7 @@ test('portrait review mode：✓/✗ 标记持久化、覆盖/清除、进度汇
         id: 'aoliege',
         skins: { aoliege: {}, aoliege_2: {} },
     }, 'aoliege');
-    assert.deepEqual(chSum, { total: 2, okCount: 1, badCount: 1, effStatus: 'ok' });
+    assert.deepEqual(chSum, { total: 2, okCount: 1, badCount: 1, bgCount: 0, effStatus: 'ok' });
 
     const sum = summarizeReview(reloaded, entries);
     assert.equal(sum.reviewed, 2);
@@ -618,4 +619,29 @@ test('portrait review mode：✓/✗ 标记持久化、覆盖/清除、进度汇
 
     clearReviewState(fakeStore);
     assert.equal(loadReviewState(fakeStore).updatedAt, 0);
+});
+
+test('仅换装按单张分流，旧轮次独立，异常和缺背景分组导出', () => {
+    const data = new Map();
+    const store = { getItem: k => data.get(k), setItem: (k, v) => data.set(k, v), removeItem: k => data.delete(k) };
+    const entries = ['原皮', '泳装', '礼服', '誓约', '改造'].map((skinLabel, i) => ({
+        charId: 'a', skinId: 's' + i, skinLabel,
+    }));
+    saveReviewState(store, setReviewMark(null, entries[1], 'ok'));
+    const scope = reviewScope(entries, true);
+    assert.deepEqual(scope, entries.slice(1));
+    let state = loadReviewState(store, SKIN_REVIEW_KEY);
+    for (const [i, mark] of ['bg', 'bad', 'ok'].entries()) state = setReviewMark(state, scope[i], mark, i);
+    saveReviewState(store, state, SKIN_REVIEW_KEY);
+    state = loadReviewState(store, SKIN_REVIEW_KEY);
+    for (const [i, filter] of ['bg', 'bad', 'ok', 'pending'].entries()) {
+        assert.deepEqual(reviewQueue(state, scope, filter), [scope[i]]);
+    }
+    assert.equal(summarizeReview(state, scope).remaining, 1);
+    const report = formatReviewReport(state, scope);
+    assert.match(report, /异常清单.*\n.*礼服\n缺背景清单.*\n.*泳装/);
+    assert.doesNotMatch(formatReviewReport(state, [scope[0]], { includeExtra: false }), /礼服/);
+    clearReviewState(store, SKIN_REVIEW_KEY);
+    assert.equal(getReviewMark(loadReviewState(store), entries[1]), 'ok');
+    assert.equal(getReviewMark(loadReviewState(store, SKIN_REVIEW_KEY), entries[1]), '');
 });

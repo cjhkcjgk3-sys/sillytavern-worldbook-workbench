@@ -20,6 +20,7 @@ import {
 } from './core.js';
 import { decodeImageBlob, preprocessPortraitBlob, preprocessPortraitImage } from './preprocess.js';
 import {
+    reviewScope, reviewQueue, REVIEW_STORAGE_KEY, SKIN_REVIEW_KEY,
     clearReviewState,
     formatReviewReport,
     getCharacterReviewSummary,
@@ -93,9 +94,11 @@ export async function mount(modCtx) {
     let galleryWork = '';
     let galleryView = 'grid'; // 'grid' | 'list'
     let galleryPage = 1;
-    let reviewState = loadReviewState(localStore);
+    let reviewKey = SKIN_REVIEW_KEY;
+    let reviewState = loadReviewState(localStore, reviewKey);
+    let reportEntries = [];
+    let queueFilter = 'pending';
     let reviewBarOpen = false;
-    let reviewOnlyFlagged = false;
     let reviewClearArmed = false;
     let reviewClearTimer = null;
     const PAGE_SIZE = 24;
@@ -713,23 +716,19 @@ export async function mount(modCtx) {
 
     function persistReview(nextState) {
         reviewState = nextState;
-        saveReviewState(localStore, reviewState);
+        if (!saveReviewState(localStore, reviewState, reviewKey)) setStatus('审核进度保存失败，请先导出日志。');
     }
 
     function getCurrentFilteredChars() {
         const works = listWorksFromManifest(manifest);
         if (galleryWork && !works.includes(galleryWork)) galleryWork = '';
-        let list = filterAndSortCharacters(manifest, { query: galleryQuery, work: galleryWork });
-        if (reviewOnlyFlagged) {
-            list = list.filter(ch => getCharacterReviewSummary(reviewState, ch).badCount > 0);
-        }
-        return list;
+        return filterAndSortCharacters(manifest, { query: galleryQuery, work: galleryWork });
     }
 
     function buildFilterLabel() {
         const parts = [galleryWork || '全部作品'];
         if (galleryQuery.trim()) parts.push(`搜索「${galleryQuery.trim()}」`);
-        if (reviewOnlyFlagged) parts.push('仅看 ✗ 异常');
+        parts.push(reviewKey === SKIN_REVIEW_KEY ? '仅换装' : '全图库（原记录）');
         return parts.join(' · ');
     }
 
@@ -766,7 +765,7 @@ export async function mount(modCtx) {
     }
 
     async function copyReviewReport(entries) {
-        const text = formatReviewReport(reviewState, entries, { filterLabel: buildFilterLabel() });
+        const text = formatReviewReport(reviewState, entries, { filterLabel: buildFilterLabel(), includeExtra: false });
         try {
             if (navigator?.clipboard?.writeText) {
                 await navigator.clipboard.writeText(text);
@@ -812,8 +811,8 @@ export async function mount(modCtx) {
         onReviewMark: (entry, status, idx) => {
             persistReview(setReviewMark(reviewState, entry, status, idx));
         },
-        getReviewSummary: (entries) => summarizeReview(reviewState, entries),
-        onReviewExport: (entries) => { void copyReviewReport(entries); },
+        getReviewSummary: () => summarizeReview(reviewState, reportEntries),
+        onReviewExport: () => { void copyReviewReport(reportEntries); },
         onClose: () => renderPanel(),
     });
 
@@ -1248,9 +1247,11 @@ export async function mount(modCtx) {
         const listCard = el('div', undefined, 'wbw-card wbw-cp-card');
         const works = listWorksFromManifest(manifest);
         const filteredChars = getCurrentFilteredChars();
-        const flatScopeEntries = buildFlatPreviewList(filteredChars, {
+        const galleryEntries = buildFlatPreviewList(filteredChars, {
             getActiveSkinId: (ch) => resolveEffectiveSkinId(ch, tracker.getSkinOverride(sc, ch.id)),
         });
+        const flatScopeEntries = reviewScope(galleryEntries, reviewKey === SKIN_REVIEW_KEY);
+        const queue = reviewQueue(reviewState, flatScopeEntries, queueFilter);
         const reviewSum = summarizeReview(reviewState, flatScopeEntries);
         const totalPages = Math.max(1, Math.ceil(filteredChars.length / PAGE_SIZE));
         if (galleryPage > totalPages) galleryPage = totalPages;
@@ -1268,12 +1269,12 @@ export async function mount(modCtx) {
             const firstWithSkin = filteredChars.find(ch => Object.keys(ch.skins || {}).length > 0);
             if (firstWithSkin) openGalleryPreview(filteredChars, firstWithSkin.id);
         });
-        const reviewToggleLabel = reviewSum.allBadCount > 0
-            ? `审核模式（✗${reviewSum.allBadCount}）`
+        const reviewToggleLabel = reviewSum.allBadCount + reviewSum.allBgCount > 0
+            ? `审核模式（问题 ${reviewSum.allBadCount + reviewSum.allBgCount}）`
             : '审核模式';
         const reviewToggleBtn = el('button', reviewToggleLabel, `menu_button wbw-cp-review-toggle${reviewBarOpen ? ' is-active' : ''}`);
         reviewToggleBtn.type = 'button';
-        reviewToggleBtn.title = '一键进入电脑端人工审核模式：✓ 正常 / ✗ 异常 自动切下一张';
+        reviewToggleBtn.title = '一键进入电脑端人工审核模式：✓ 正常 / ✗ 异常 / 缺背景 自动切下一张';
         reviewToggleBtn.disabled = !storage || totalSkins === 0;
         reviewToggleBtn.addEventListener('click', () => {
             reviewBarOpen = !reviewBarOpen;
@@ -1329,33 +1330,47 @@ export async function mount(modCtx) {
         filterBar.append(searchInp, workSel, viewBtn);
         listCard.append(filterBar);
 
-        if (reviewBarOpen || reviewSum.allReviewedCount > 0 || reviewOnlyFlagged) {
+        if (reviewBarOpen) {
             const revBar = el('div', undefined, 'wbw-cp-review-bar');
             const revInfo = el(
                 'small',
-                `审核进度：已审 ${reviewSum.reviewed} / ${reviewSum.total} · ✓ 正常 ${reviewSum.okCount} · ✗ 异常 ${reviewSum.badCount} · 剩 ${reviewSum.remaining}`
-                    + (reviewSum.allBadCount > reviewSum.badCount ? `（范围外另有 ✗ ${reviewSum.allBadCount - reviewSum.badCount}）` : ''),
+                `审核进度：已审 ${reviewSum.reviewed} / ${reviewSum.total} · ✓ 正常 ${reviewSum.okCount} · ✗ 异常 ${reviewSum.badCount} · 缺背景 ${reviewSum.bgCount} · 剩 ${reviewSum.remaining}（日志含当前作品和搜索范围内的全部问题）`,
             );
             const revActs = el('div', undefined, 'wbw-actions');
-
-            const startIdx = reviewSum.firstUnreviewedIndex >= 0 ? reviewSum.firstUnreviewedIndex : 0;
-            const startBtnText = reviewSum.reviewed > 0 && reviewSum.firstUnreviewedIndex >= 0
-                ? `继续审核（第 ${startIdx + 1} 张）`
-                : (reviewSum.total > 0 && reviewSum.remaining === 0 ? '从头复核' : '开始审核');
-            const startRevBtn = el('button', startBtnText, 'menu_button wbw-cp-btn-ok');
-            startRevBtn.type = 'button';
-            startRevBtn.disabled = !flatScopeEntries.length;
-            startRevBtn.addEventListener('click', () => {
-                openGalleryPreview(filteredChars, '', '', { reviewMode: true, startIndex: startIdx });
-            });
-
-            const flaggedBtn = el('button', reviewOnlyFlagged ? '显示全部' : `只看 ✗ 问题（${reviewSum.allBadCount}）`, 'menu_button');
-            flaggedBtn.type = 'button';
-            flaggedBtn.disabled = !reviewOnlyFlagged && reviewSum.allBadCount === 0;
-            flaggedBtn.addEventListener('click', () => {
-                reviewOnlyFlagged = !reviewOnlyFlagged;
-                galleryPage = 1;
+            const scope = document.createElement('select');
+            scope.setAttribute('aria-label', '审核范围');
+            scope.add(new Option('仅换装（不含原皮）', SKIN_REVIEW_KEY));
+            scope.add(new Option('全图库（原记录）', REVIEW_STORAGE_KEY));
+            scope.value = reviewKey;
+            scope.addEventListener('change', () => {
+                reviewClearArmed = false;
+                reviewKey = scope.value;
+                queueFilter = 'pending';
+                reviewState = loadReviewState(localStore, reviewKey);
                 renderPanel();
+            });
+            const filter = document.createElement('select');
+            filter.setAttribute('aria-label', '审核状态');
+            for (const [key, label, count] of [
+                ['pending', '未审核', reviewSum.remaining],
+                ['bad', '异常', reviewSum.badCount],
+                ['bg', '缺背景', reviewSum.bgCount],
+                ['ok', '正常', reviewSum.okCount],
+                ['all', '全部', reviewSum.total],
+            ]) filter.add(new Option(label + '（' + count + '）', key));
+            filter.value = queueFilter;
+            filter.addEventListener('change', () => {
+                queueFilter = filter.value;
+                renderPanel();
+            });
+            const startRevBtn = el('button', queue.length
+                ? (queueFilter !== 'pending' ? '复核所选' : reviewSum.reviewed ? '继续审核' : '开始审核')
+                : '暂无图片', 'menu_button wbw-cp-btn-ok');
+            startRevBtn.type = 'button';
+            startRevBtn.disabled = !queue.length;
+            startRevBtn.addEventListener('click', () => {
+                reportEntries = flatScopeEntries;
+                viewer.open(queue, 0, { reviewMode: true });
             });
 
             const copyLogBtn = el('button', '复制异常日志', 'menu_button');
@@ -1367,10 +1382,10 @@ export async function mount(modCtx) {
             dlLogBtn.type = 'button';
             dlLogBtn.disabled = reviewSum.allReviewedCount === 0;
             dlLogBtn.addEventListener('click', () => {
-                downloadReviewReport(formatReviewReport(reviewState, flatScopeEntries, { filterLabel: buildFilterLabel() }));
+                downloadReviewReport(formatReviewReport(reviewState, flatScopeEntries, { filterLabel: buildFilterLabel(), includeExtra: false }));
             });
 
-            const clearBtn = el('button', reviewClearArmed ? '再点确认清空' : '清空记录', 'menu_button');
+            const clearBtn = el('button', reviewClearArmed ? '再点确认清空' : '清空本轮记录', 'menu_button');
             clearBtn.type = 'button';
             clearBtn.disabled = reviewSum.allReviewedCount === 0;
             clearBtn.addEventListener('click', () => {
@@ -1390,13 +1405,13 @@ export async function mount(modCtx) {
                     reviewClearTimer = null;
                 }
                 reviewClearArmed = false;
-                reviewOnlyFlagged = false;
-                persistReview(clearReviewState(localStore));
-                setStatus('已清空本机立绘审核记录。');
+                queueFilter = 'pending';
+                persistReview(clearReviewState(localStore, reviewKey));
+                setStatus('已清空所选审核轮次的记录。');
                 renderPanel();
             });
 
-            revActs.append(startRevBtn, flaggedBtn, copyLogBtn, dlLogBtn, clearBtn);
+            revActs.append(scope, filter, startRevBtn, copyLogBtn, dlLogBtn, clearBtn);
             revBar.append(revInfo, revActs);
             listCard.append(revBar);
         }
@@ -1445,13 +1460,13 @@ export async function mount(modCtx) {
                     const skinCountTag = skinIds.length > 1 ? el('span', `${skinIds.length} 皮`, 'wbw-cp-tile-count') : null;
                     if (skinCountTag) thumbBtn.append(skinCountTag);
                     const chRev = getCharacterReviewSummary(reviewState, ch, effSkin);
-                    if (chRev.badCount > 0 || chRev.effStatus === 'ok') {
+                    if (chRev.badCount > 0 || chRev.bgCount > 0 || chRev.effStatus === 'ok') {
                         const revTag = el(
                             'span',
-                            chRev.badCount > 0 ? (chRev.badCount > 1 ? `✗ ${chRev.badCount}` : '✗') : '✓',
+                            chRev.badCount > 0 ? (chRev.badCount > 1 ? `✗ ${chRev.badCount}` : '✗') : chRev.bgCount ? '缺背景' : '✓',
                             'wbw-cp-tile-review',
                         );
-                        revTag.dataset.status = chRev.badCount > 0 ? 'bad' : 'ok';
+                        revTag.dataset.status = chRev.badCount > 0 ? 'bad' : chRev.bgCount ? 'bg' : 'ok';
                         thumbBtn.append(revTag);
                     }
 
@@ -1509,9 +1524,9 @@ export async function mount(modCtx) {
                     stateBadge.dataset.tone = stateTone;
                     const chRev = getCharacterReviewSummary(reviewState, ch, effSkin);
                     top.append(thumbBtn, titleWrap);
-                    if (chRev.badCount > 0 || chRev.effStatus === 'ok') {
-                        const revBadge = el('span', chRev.badCount > 0 ? `✗ ${chRev.badCount}` : '✓', 'wbw-cp-row-review');
-                        revBadge.dataset.status = chRev.badCount > 0 ? 'bad' : 'ok';
+                    if (chRev.badCount > 0 || chRev.bgCount > 0 || chRev.effStatus === 'ok') {
+                        const revBadge = el('span', chRev.badCount > 0 ? `✗ ${chRev.badCount}` : chRev.bgCount ? '缺背景' : '✓', 'wbw-cp-row-review');
+                        revBadge.dataset.status = chRev.badCount > 0 ? 'bad' : chRev.bgCount ? 'bg' : 'ok';
                         top.append(revBadge);
                     }
                     top.append(stateBadge);

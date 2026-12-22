@@ -1,5 +1,16 @@
 export const REVIEW_STORAGE_KEY = 'wbw_cp_portrait_review_v1';
 
+export const SKIN_REVIEW_KEY = 'wbw_cp_skin_review_v1';
+
+export function reviewScope(entries, skinsOnly) {
+    return skinsOnly ? entries.filter(e => e.skinLabel?.trim() !== '原皮') : entries;
+}
+
+export function reviewQueue(state, entries, filter) {
+    if (filter === 'all') return entries;
+    return entries.filter(e => getReviewMark(state, e) === (filter === 'pending' ? '' : filter));
+}
+
 export function reviewEntryKey(charIdOrEntry, maybeSkinId = '') {
     if (charIdOrEntry && typeof charIdOrEntry === 'object') {
         const cid = String(charIdOrEntry.charId ?? '').trim();
@@ -26,7 +37,7 @@ export function normalizeReviewState(raw) {
     if (raw.marks && typeof raw.marks === 'object' && !Array.isArray(raw.marks)) {
         for (const [k, v] of Object.entries(raw.marks)) {
             if (!v || typeof v !== 'object') continue;
-            if (v.status !== 'ok' && v.status !== 'bad') continue;
+            if (v.status !== 'ok' && v.status !== 'bad' && v.status !== 'bg') continue;
             const charId = String(v.charId ?? '').trim();
             const skinId = String(v.skinId ?? '').trim();
             if (!charId || !skinId) continue;
@@ -62,7 +73,7 @@ export function setReviewMark(state, entry, status, index = 0, now = Date.now())
     const base = normalizeReviewState(state);
     if (!key) return base;
     const nextMarks = { ...base.marks };
-    if (status === 'ok' || status === 'bad') {
+    if (status === 'ok' || status === 'bad' || status === 'bg') {
         nextMarks[key] = {
             status,
             charId: String(entry.charId),
@@ -90,19 +101,22 @@ export function getCharacterReviewSummary(state, character, effSkinId = '') {
     const skinIds = Object.keys(character?.skins || {});
     let okCount = 0;
     let badCount = 0;
+    let bgCount = 0;
     for (const sid of skinIds) {
         const m = getReviewMark(state, character.id, sid);
         if (m === 'ok') okCount += 1;
         else if (m === 'bad') badCount += 1;
+        else if (m === 'bg') bgCount += 1;
     }
     const effStatus = effSkinId ? getReviewMark(state, character.id, effSkinId) : '';
-    return { total: skinIds.length, okCount, badCount, effStatus };
+    return { total: skinIds.length, okCount, badCount, bgCount, effStatus };
 }
 
 export function summarizeReview(state, entries = []) {
     const marks = state?.marks || {};
     let okCount = 0;
     let badCount = 0;
+    let bgCount = 0;
     let firstUnreviewedIndex = -1;
     const flaggedItems = [];
     const scopeKeys = new Set();
@@ -119,9 +133,11 @@ export function summarizeReview(state, entries = []) {
         }
         if (rec.status === 'ok') {
             okCount += 1;
-        } else if (rec.status === 'bad') {
-            badCount += 1;
+        } else if (rec.status === 'bad' || rec.status === 'bg') {
+            if (rec.status === 'bg') bgCount += 1;
+            else badCount += 1;
             flaggedItems.push({
+                status: rec.status,
                 key,
                 index: i + 1,
                 charId: e.charId,
@@ -137,14 +153,17 @@ export function summarizeReview(state, entries = []) {
 
     let allOkCount = 0;
     let allBadCount = 0;
+    let allBgCount = 0;
     const extraFlaggedItems = [];
     for (const [key, rec] of Object.entries(marks)) {
         if (!rec) continue;
         if (rec.status === 'ok') allOkCount += 1;
-        else if (rec.status === 'bad') {
-            allBadCount += 1;
+        else if (rec.status === 'bad' || rec.status === 'bg') {
+            if (rec.status === 'bg') allBgCount += 1;
+            else allBadCount += 1;
             if (!scopeKeys.has(key)) {
                 extraFlaggedItems.push({
+                    status: rec.status,
                     key,
                     index: rec.index ? rec.index + 1 : 0,
                     charId: rec.charId,
@@ -160,10 +179,12 @@ export function summarizeReview(state, entries = []) {
     }
 
     const total = entries.length;
-    const reviewed = okCount + badCount;
+    const reviewed = okCount + badCount + bgCount;
     return {
         total,
         reviewed,
+        bgCount,
+        allBgCount,
         okCount,
         badCount,
         remaining: Math.max(0, total - reviewed),
@@ -172,7 +193,7 @@ export function summarizeReview(state, entries = []) {
         extraFlaggedItems,
         allOkCount,
         allBadCount,
-        allReviewedCount: allOkCount + allBadCount,
+        allReviewedCount: allOkCount + allBadCount + allBgCount,
     };
 }
 
@@ -189,28 +210,29 @@ function formatFlagLine(it) {
     return `${idxPart} | ${it.charId} | ${it.skinId} | ${workPart}${it.charName} · ${it.skinLabel}${dimPart}`;
 }
 
-export function formatReviewReport(state, entries = [], { filterLabel = '全部作品', generatedAt = new Date() } = {}) {
+export function formatReviewReport(state, entries = [], { filterLabel = '全部作品', generatedAt = new Date(), includeExtra = true } = {}) {
     const sum = summarizeReview(state, entries);
     const lines = [
         `立绘人工审核日志（${formatTimestamp(generatedAt)}）`,
-        `当前范围：${filterLabel || '全部作品'} | 共 ${sum.total} 张 | 已审 ${sum.reviewed} | ✓ 正常 ${sum.okCount} | ✗ 异常 ${sum.badCount} | 未审 ${sum.remaining}`,
+        `当前范围：${filterLabel || '全部作品'} | 共 ${sum.total} 张 | 已审 ${sum.reviewed} | ✓ 正常 ${sum.okCount} | ✗ 异常 ${sum.badCount} | 缺背景 ${sum.bgCount} | 未审 ${sum.remaining}`,
     ];
-    if (sum.flaggedItems.length) {
-        lines.push(`✗ 异常清单（${sum.flaggedItems.length} 张）：`);
-        for (const it of sum.flaggedItems) lines.push(formatFlagLine(it));
-    } else {
-        lines.push('✗ 异常清单（当前范围 0 张）');
-    }
-    if (sum.extraFlaggedItems.length) {
-        lines.push(`范围外另有 ✗ 异常（${sum.extraFlaggedItems.length} 张）：`);
-        for (const it of sum.extraFlaggedItems) lines.push(formatFlagLine(it));
+    for (const [status, label] of [['bad', '✗ 异常'], ['bg', '缺背景']]) {
+        const group = sum.flaggedItems.filter(it => it.status === status);
+        lines.push(label + '清单（' + group.length + ' 张）');
+        for (const it of group) lines.push(formatFlagLine(it));
+        if (!includeExtra) continue;
+        const extra = sum.extraFlaggedItems.filter(it => it.status === status);
+        if (extra.length) {
+            lines.push('范围外另有 ' + label + '（' + extra.length + ' 张）：');
+            for (const it of extra) lines.push(formatFlagLine(it));
+        }
     }
     return lines.join('\n');
 }
 
-export function loadReviewState(storage) {
+export function loadReviewState(storage, key = REVIEW_STORAGE_KEY) {
     try {
-        const raw = storage?.getItem?.(REVIEW_STORAGE_KEY);
+        const raw = storage?.getItem?.(key);
         if (!raw) return createEmptyReviewState();
         return normalizeReviewState(JSON.parse(raw));
     } catch {
@@ -218,18 +240,18 @@ export function loadReviewState(storage) {
     }
 }
 
-export function saveReviewState(storage, state) {
+export function saveReviewState(storage, state, key = REVIEW_STORAGE_KEY) {
     try {
-        storage?.setItem?.(REVIEW_STORAGE_KEY, JSON.stringify(normalizeReviewState(state)));
+        storage?.setItem?.(key, JSON.stringify(normalizeReviewState(state)));
         return true;
     } catch {
         return false;
     }
 }
 
-export function clearReviewState(storage) {
+export function clearReviewState(storage, key = REVIEW_STORAGE_KEY) {
     try {
-        storage?.removeItem?.(REVIEW_STORAGE_KEY);
+        storage?.removeItem?.(key);
     } catch {
         // ignore storage errors
     }

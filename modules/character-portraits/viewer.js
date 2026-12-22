@@ -174,6 +174,10 @@ export function createPortraitViewer({
         reviewBadBtn.type = 'button';
         reviewBadBtn.title = '记录编号与名称并自动切下一张（快捷键 X / F / 2）';
         reviewBadBtn.addEventListener('click', () => markAndAdvance('bad'));
+        const bgBtn = el('button', '缺背景 [B]', 'menu_button wbw-cp-btn-bg');
+        bgBtn.type = 'button';
+        bgBtn.title = '缺少场景或家具，标记后自动下一张（B / 3）';
+        bgBtn.addEventListener('click', () => markAndAdvance('bg'));
         reviewOkBtn = el('button', '✓ 没问题 [空格]', 'menu_button wbw-cp-btn-ok');
         reviewOkBtn.type = 'button';
         reviewOkBtn.title = '标记通过并自动切下一张（快捷键 空格 / Enter / G / 1）';
@@ -184,9 +188,9 @@ export function createPortraitViewer({
         reviewSkipBtn.addEventListener('click', () => move(1));
         reviewClearBtn = el('button', '清除标记 [U]', 'menu_button wbw-cp-btn-clear');
         reviewClearBtn.type = 'button';
-        reviewClearBtn.title = '取消当前这张的 ✓/✗ 标记（快捷键 U）';
+        reviewClearBtn.title = '取消当前这张的审核标记（快捷键 U）';
         reviewClearBtn.addEventListener('click', () => clearCurrentMark());
-        reviewRow.append(reviewPrevBtn, reviewBadBtn, reviewOkBtn, reviewSkipBtn, reviewClearBtn);
+        reviewRow.append(reviewPrevBtn, reviewBadBtn, bgBtn, reviewOkBtn, reviewSkipBtn, reviewClearBtn);
 
         reviewNoticeEl = el('div', '', 'wbw-cp-viewer-review-notice');
         reviewNoticeEl.setAttribute('aria-live', 'polite');
@@ -227,6 +231,12 @@ export function createPortraitViewer({
                     e.preventDefault();
                     e.stopPropagation();
                     markAndAdvance('ok');
+                    return;
+                }
+                if (!e.ctrlKey && !e.metaKey && !e.altKey && ['b', 'B', '3'].includes(e.key)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) markAndAdvance('bg');
                     return;
                 }
                 if (e.key === 'x' || e.key === 'X' || e.key === 'f' || e.key === 'F' || e.key === '2') {
@@ -289,14 +299,14 @@ export function createPortraitViewer({
 
     function flashViewport(tone) {
         if (!viewport) return;
-        viewport.classList.remove('is-flash-ok', 'is-flash-bad');
+        viewport.classList.remove('is-flash-ok', 'is-flash-bad', 'is-flash-bg');
         if (flashTimer !== null) clearTimeout(flashTimer);
         if (!tone) return;
         // Force CSS animation restart for repeated rapid taps
         void viewport.offsetWidth;
-        viewport.classList.add(tone === 'bad' ? 'is-flash-bad' : 'is-flash-ok');
+        viewport.classList.add('is-flash-' + tone);
         flashTimer = setTimeout(() => {
-            viewport?.classList.remove('is-flash-ok', 'is-flash-bad');
+            viewport?.classList.remove('is-flash-ok', 'is-flash-bad', 'is-flash-bg');
             flashTimer = null;
         }, 220);
     }
@@ -315,7 +325,7 @@ export function createPortraitViewer({
         const sum = getReviewSummary?.(entries) || null;
         if (reviewPillEl) {
             reviewPillEl.textContent = sum
-                ? `审核 · ✓ ${sum.okCount} · ✗ ${sum.badCount} · 剩 ${sum.remaining}`
+                ? `审核 · ✓ ${sum.okCount} · ✗ ${sum.badCount} · 缺背景 ${sum.bgCount} · 剩 ${sum.remaining}`
                 : '审核模式';
         }
         const curMark = entry ? (getReviewMark?.(entry) || '') : '';
@@ -354,7 +364,9 @@ export function createPortraitViewer({
         if (position < entries.length - 1) {
             if (reviewNoticeEl) {
                 reviewNoticeEl.hidden = false;
-                reviewNoticeEl.textContent = status === 'bad'
+                reviewNoticeEl.textContent = status === 'bg'
+                    ? `已标缺背景：#${position + 1} ${label}`
+                    : status === 'bad'
                     ? `已标 ✗：#${position + 1} ${label}`
                     : `已标 ✓：#${position + 1} ${label}`;
             }
@@ -390,7 +402,7 @@ export function createPortraitViewer({
         const titleLine = el('div', undefined, 'wbw-cp-viewer-title-line');
         titleLine.append(el('strong', `${titlePrefix}${entry.charName} · ${entry.skinLabel}`));
         if (reviewMode || mark) {
-            const badge = el('span', mark === 'ok' ? '✓ 正常' : (mark === 'bad' ? '✗ 异常' : '未审'), 'wbw-cp-viewer-mark-badge');
+            const badge = el('span', mark === 'ok' ? '✓ 正常' : (mark === 'bad' ? '✗ 异常' : mark === 'bg' ? '缺背景' : '未审'), 'wbw-cp-viewer-mark-badge');
             badge.dataset.status = mark || 'none';
             titleLine.append(badge);
         }
