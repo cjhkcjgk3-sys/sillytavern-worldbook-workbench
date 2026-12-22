@@ -376,7 +376,7 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
     coreCard.open = typeof globalThis.innerWidth === 'number' ? globalThis.innerWidth >= 760 : true;
     const coreSummaryMeta = el('span', '', 'wbw-card-hint');
     const coreSummary = el('summary');
-    coreSummary.append(el('span', '冷却规则与绿灯上限'), coreSummaryMeta);
+    coreSummary.append(el('span', '发送前确认、冷却与绿灯上限'), coreSummaryMeta);
     const coreBody = el('div', undefined, 'wsm-core-body');
     const enabled = checkbox('启用管理器', manager.settings.enabled, enabled => manager.updateSettings({ enabled }));
     const automatic = checkbox('成功注入后自动冷却', manager.settings.automatic, automatic => manager.updateSettings({ automatic }));
@@ -414,12 +414,13 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
     const keepAliveBox = el('div', undefined, 'wsm-cap');
     keepAliveBox.append(userBypassCooldown.wrap, keepAliveEnabled.wrap, keepAliveFields);
 
-    const preSendConfirm = checkbox('发送前弹出条目确认窗（默认关闭；可手动勾掉误触发条目）', Boolean(manager.settings.preSendConfirm), preSendConfirm => manager.updateSettings({ preSendConfirm }));
+    const preSendConfirm = checkbox('发送前弹出世界书条目确认窗', Boolean(manager.settings.preSendConfirm), preSendConfirm => manager.updateSettings({ preSendConfirm }));
     const preSendConfirmOnlyGreen = checkbox('仅本轮有绿灯或穿透冷却条目时才弹出', Boolean(manager.settings.preSendConfirmOnlyGreen), preSendConfirmOnlyGreen => manager.updateSettings({ preSendConfirmOnlyGreen }));
     const preSendConfirmSkipContinue = checkbox('续写（Continue）时跳过确认弹窗', manager.settings.preSendConfirmSkipContinue !== false, preSendConfirmSkipContinue => manager.updateSettings({ preSendConfirmSkipContinue }));
     const confirmCancelCooldown = numberField('取消勾选的绿灯条目冷却回合（0=不冷却）', 0, manager.settings.confirmCancelCooldown ?? 1, confirmCancelCooldown => manager.updateSettings({ confirmCancelCooldown: Math.min(20, confirmCancelCooldown) }));
     const confirmBox = el('div', undefined, 'wsm-cap');
-    confirmBox.append(preSendConfirm.wrap, preSendConfirmOnlyGreen.wrap, preSendConfirmSkipContinue.wrap, confirmCancelCooldown.wrap);
+    const confirmHint = el('small', '', 'wsm-help');
+    confirmBox.append(preSendConfirm.wrap, confirmHint, preSendConfirmOnlyGreen.wrap, preSendConfirmSkipContinue.wrap, confirmCancelCooldown.wrap);
 
     const priorityHint = el('small', '优先级：临时排除 / 发送前取消 > 手动冻结 > 最新用户消息命中（穿透自动冷却） > AI 高频留场豁免 > 自动冷却。', 'wsm-help');
     coreBody.append(mainToggles, rules, capRow, keepAliveBox, confirmBox, priorityHint);
@@ -1168,7 +1169,17 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
         const capBrief = manager.settings.capEnabled
             ? ` · 上限 ${manager.settings.capLimit}${manager.settings.capAiMinHits > 1 ? ` · AI≥${manager.settings.capAiMinHits}` : ''}`
             : '';
-        coreSummaryMeta.textContent = `${manager.settings.enabled ? '已启用' : '已暂停'} · 冷却 ${manager.settings.cooldown}${capBrief}`;
+        const confirmStatus = !manager.settings.preSendConfirm ? '关'
+            : !manager.settings.enabled ? '已暂停'
+            : manager.capWarning ? '不可用'
+            : manager.settings.preSendConfirmOnlyGreen ? '仅绿灯或穿透' : '开';
+        confirmHint.textContent = !manager.settings.preSendConfirm
+            ? '确认已关闭。开启后，可在模型收到请求前取消勾选条目或中止本次发送。'
+            : !manager.settings.enabled ? '自动开关已暂停，恢复后才会弹窗。'
+            : manager.capWarning ? '当前酒馆无法提供世界书扫描结果，发送前确认不可用。'
+            : (manager.settings.preSendConfirmOnlyGreen ? '只有绿灯或穿透冷却条目入选时才弹窗。' : '有世界书条目入选时，确认后才会请求模型。没有条目时直接发送。')
+                + (manager.settings.preSendConfirmSkipContinue ? '续写时跳过。' : '');
+        coreSummaryMeta.textContent = `${manager.settings.enabled ? '已启用' : '已暂停'} · 冷却 ${manager.settings.cooldown}${capBrief} · 发送前确认：${confirmStatus}`;
 
         storageNotice.hidden = Boolean(manager.settings.storageNoticeSeen);
         versionNote.textContent = `版本 ${VERSION}` + (manager.hostVersion ? ` · 酒馆 ${manager.hostVersion}` : '') + (manager.hostVersion && !/^1\.19\./.test(manager.hostVersion) ? '（本版本主要在 1.19 上验证）' : '');
