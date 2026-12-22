@@ -1,6 +1,6 @@
 /** Pure cooldown and per-turn green-cap rules. A round is opened by an anchor message (normally a user message). */
 export const ID = 'worldbook_switch_manager';
-export const VERSION = '1.4.0';
+export const VERSION = '1.5.0';
 export const DEFAULTS = Object.freeze({
     enabled: true,
     automatic: true,
@@ -25,6 +25,19 @@ export const DEFAULTS = Object.freeze({
     selection: {},
 });
 export const entryKey = (world, uid) => JSON.stringify([String(world), String(uid)]);
+// Only explicit prefixes in collection titles. No keyword or content guessing.
+export function workName(entry) {
+    const m = /^\s*(?:\[([^\]\r\n]+)\]|【([^】\r\n]+)】)\s*\S/u.exec(entry?.comment ?? '');
+    return (m?.[1] ?? m?.[2] ?? '').trim();
+}
+
+export const workKey = (world, name) => JSON.stringify([String(world), name]);
+export function workClosed(closed, entry) {
+    if (!closed.size) return false;
+    const name = workName(entry);
+    return Boolean(name && closed.has(workKey(entry.world, name)));
+}
+
 export const parseKey = key => { try { const [world, uid] = JSON.parse(key); return { world, uid }; } catch { return null; } };
 export const integer = (value, min = 0) => Math.max(min, Math.min(100000, Math.trunc(Number(value) || min)));
 const own = (object, key) => object != null && Object.hasOwn(object, key) ? object[key] : undefined;

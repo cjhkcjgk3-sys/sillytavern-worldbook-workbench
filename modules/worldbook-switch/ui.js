@@ -1,4 +1,4 @@
-import { entryKey, parseKey, hasSelection, managed, setEntrySelection, integer, selectionOf, VERSION } from './core.js';
+import { workName, workKey, workClosed, entryKey, parseKey, hasSelection, managed, setEntrySelection, integer, selectionOf, VERSION } from './core.js';
 
 function el(tag, text, className) {
     const node = document.createElement(tag);
@@ -137,6 +137,7 @@ function reasonLine(item) {
 const GROUP_LIGHT = { confirmed: 'inject', unconfirmed: 'pending', capSkipped: 'quota', aiBelowMin: 'thresh', preFiltered: 'cool', confirmCancelled: 'pending', keptAlive: 'inject' };
 function entryBadges(manager, e, s) {
     const out = [];
+    if (manager.settings.enabled && workClosed(manager.closedWorks, e)) return [['作品已关闭', 'manual']];
     if (e.disable) out.push(['原本已禁用', 'muted']);
     if (e.constant && !manager.settings.includeConstant) out.push(['蓝灯·不自动冷却', 'info']);
     else if (!managed(manager.settings, e.world, e.uid, Boolean(e.constant))) out.push(['未纳管', 'muted']);
@@ -788,7 +789,9 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
         clearPickBtn.hidden = !term;
         if (!term) { pickResults.replaceChildren(); return; }
         const hits = [];
+        const closed = manager.closedWorks;
         for (const e of manager.entries) {
+            if (manager.settings.enabled && workClosed(closed, e)) continue;
             const t = entryTitle(e);
             if ([t, e.world, ...(e.key ?? []), String(e.uid)].join(' ').toLocaleLowerCase().includes(term)) hits.push([e, t]);
         }
@@ -926,23 +929,33 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
     insightsCard.append(insightsBody);
 
     // Refresh the two large pickers only when the host replaces its entry list.
-    let pickerSource;
+    let pickerSource, pickerFilter;
     const titles = new Map();
+    const blockedByWork = new Set();
     function syncPickers() {
-        if (pickerSource === manager.entries) return;
+        const closed = manager.settings.enabled ? manager.closedWorks : new Set();
+        const filter = JSON.stringify([...closed]);
+        if (pickerSource === manager.entries && pickerFilter === filter) return;
+        if (pickerFilter !== filter) previewOutput.replaceChildren();
+        pickerFilter = filter;
         pickerSource = manager.entries;
         titles.clear();
+        blockedByWork.clear();
         for (const e of manager.entries) {
             const title = entryTitle(e);
+            if (workClosed(closed, e)) blockedByWork.add(entryKey(e.world, e.uid));
             titles.set(entryKey(e.world, e.uid), title + ' · 《' + e.world + '》#' + e.uid);
         }
         for (const [select, placeholder] of [[entryPickSel, '选择要临时调整的世界书条目…'], [wcEntrySel, '可选：关联该角色的主世界书条目…']]) {
             const previous = select.value;
             const options = document.createDocumentFragment();
             options.append(new Option(placeholder, ''));
-            for (const [key, label] of titles) options.append(new Option(label, key));
+            for (const [key, label] of titles) {
+                if (select === entryPickSel && blockedByWork.has(key)) continue;
+                options.append(new Option(label, key));
+            }
             select.replaceChildren(options);
-            select.value = titles.has(previous) ? previous : '';
+            select.value = titles.has(previous) && !(select === entryPickSel && blockedByWork.has(previous)) ? previous : '';
         }
     }
 
@@ -964,7 +977,7 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
                     const row = el('div', undefined, 'wbw-plan-item');
                     const tag = label === '仅补资料' ? modeTag('lore') : label === '补资料并附加登场引导' ? modeTag('guide') : null;
                     if (tag) row.append(tag);
-                    row.append(el('span', label + '　' + describe(key) + (conflict ? '（排除优先，此项不生效）' : '')));
+                    row.append(el('span', label + '　' + describe(key) + (blockedByWork.has(key) ? '（作品已关闭，不生效）' : conflict ? '（排除优先，此项不生效）' : '')));
                     planBanner.append(row);
                 }
             };
@@ -1072,7 +1085,7 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
     }
     const clearButton = button('清除本聊天插件数据', async () => {
         const ctx = manager.context();
-        const text = '将删除当前聊天所有楼层（含备选回复）里本插件写入的冷却记录和手动冻结草稿，不影响世界书和聊天内容。确定吗？';
+        const text = '将删除当前聊天所有楼层（含备选回复）里本插件写入的冷却记录、手动冻结草稿和作品开关设置，不影响世界书和聊天内容。确定吗？';
         const ok = typeof ctx.callGenericPopup === 'function' && ctx.POPUP_TYPE?.CONFIRM !== undefined
             ? await ctx.callGenericPopup(text, ctx.POPUP_TYPE.CONFIRM)
             : globalThis.confirm(text);
@@ -1131,11 +1144,58 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
     colMain.append(coreCard, inspectCard, previewCard, insightsCard);
     const colSide = el('div', undefined, 'wsm-col wsm-col-side');
     colSide.append(modeTabs, hint, manualActions, search, filters, lightFilterBar, toolbar, list, moreDetails);
+    const workPanel = el('div', undefined, 'wsm-work-panel');
+    const works = new Map();
+    let workSignature;
+    function renderWorks() {
+        const closed = manager.closedWorks;
+        const active = manager.settings.enabled;
+        const hasChat = Boolean(manager.context().getCurrentChatId());
+        const signature = JSON.stringify([active, hasChat, manager.busy, [...closed]]);
+        if (signature === workSignature) return;
+        workSignature = signature;
+        const expandedBooks = new Set([...workPanel.querySelectorAll('details[open]')].map(d => d.dataset.world));
+        workPanel.replaceChildren();
+        for (const [world, counts] of works) {
+            const names = [...counts.keys()];
+            const enabled = name => !closed.has(workKey(world, name));
+            const on = names.filter(enabled);
+            if (names.length < 2 && on.length === names.length) continue;
+            const card = el('details', undefined, 'wsm-card wsm-work-card');
+            card.dataset.world = world;
+            card.open = expandedBooks.has(world);
+            const label = on.length === 1 ? '只开' + on[0] : '已开 ' + on.length + '/' + names.length;
+            card.append(el('summary', '作品开关 · ' + (works.size > 1 ? world + ' · ' : '') + label + (active ? '' : '（管理已暂停，筛选不生效）')));
+            const tools = el('div', undefined, 'wsm-actions');
+            const apply = pairs => {
+                if (!manager.setWorks(world, pairs)) render();
+            };
+            const bulk = predicate => apply(names.map(name => [name, predicate(name)]));
+            tools.append(button('全部开启', () => bulk(() => true)), button('全部关闭', () => bulk(() => false)));
+            card.append(el('small', '《' + world + '》' + (hasChat ? ' · 仅本聊天。开启后按原规则触发，关闭后不进确认弹窗。无作品前缀的条目保持原样。' : ' · 请先打开聊天。'), 'wsm-help'), tools);
+            const grid = el('div', undefined, 'wsm-work-grid');
+            for (const [name, count] of counts) {
+                const row = el('div', undefined, 'wsm-work-row');
+                const pick = checkbox(name + ' · ' + count, enabled(name), value => apply([[name, value]]));
+                pick.input.dataset.wsmFocus = 'work:' + workKey(world, name);
+                const only = button('只开此作', () => bulk(other => other === name));
+                only.setAttribute('aria-label', '只开' + name);
+                row.append(pick.wrap, only);
+                grid.append(row);
+            }
+            card.append(grid);
+            if (!hasChat || manager.busy) for (const node of card.querySelectorAll('button,input')) node.disabled = true;
+            workPanel.append(card);
+        }
+        workPanel.hidden = !workPanel.childElementCount;
+    }
+
     const columns = el('div', undefined, 'wsm-columns');
     columns.append(colMain, colSide);
     body.append(
         summary,
         quickNav,
+        workPanel,
         storageNotice,
         notice,
         orphans,
@@ -1463,11 +1523,19 @@ export function mountUI(manager, target, { open = false, inPopup = false, embedd
         if (groupedSource !== manager.entries) {
             groupedSource = manager.entries;
             grouped = new Map();
+            works.clear();
+            workSignature = undefined;
             for (const e of manager.entries) {
                 if (!grouped.has(e.world)) grouped.set(e.world, []);
                 grouped.get(e.world).push(e);
+                const name = workName(e);
+                if (!name) continue;
+                if (!works.has(e.world)) works.set(e.world, new Map());
+                const counts = works.get(e.world);
+                counts.set(name, (counts.get(name) ?? 0) + 1);
             }
         }
+        renderWorks();
         renderControls();
         renderInspectionCard();
         renderInterventions();

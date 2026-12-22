@@ -981,3 +981,74 @@ test('0.11.0：发送前确认弹窗（取消绿灯进 1 回合冷却、蓝灯�
     assert.equal(eBoldAfter.disable, false, '1 回合轻冷却后应自动恢复');
     await h.kernel.stop();
 });
+
+test('作品开关按聊天与书隔离，重新打开沿用原禁用状态，清理时移除记录', async () => {
+    const h = createSwitchTestHost();
+    await h.kernel.start();
+    await h.kernel.setModuleEnabled('worldbook_switch', true);
+    const manager = h.kernel.getActiveInstances().find(x => x.id === 'worldbook_switch').instance.manager;
+    const ctx = manager.context();
+    const scan = () => {
+        const all = ['[甲] 一', '【甲】 二', '[乙] 三', '通用', '[甲] 四', '[甲] 五'].map((comment, uid) =>
+            ({ world: uid === 4 ? '其他' : '合集', uid, comment, disable: uid === 5, constant: uid === 1 }));
+        manager.filter({ all });
+        return all.map(e => e.disable);
+    };
+    const original = [false, false, false, false, false, true];
+    const filtered = [true, true, false, false, false, true];
+    assert.equal(manager.setWorks('合集', [['甲', false], ['乙', true]]), true);
+    assert.deepEqual(scan(), filtered);
+    const saved = JSON.stringify(ctx.chatMetadata);
+    ctx.chatId = 'different';
+    ctx.chatMetadata = {};
+    await h.emitEvent('CHAT_CHANGED');
+    assert.deepEqual(scan(), original);
+    ctx.chatId = 'chat-wsm-1';
+    ctx.chatMetadata = JSON.parse(saved);
+    await h.emitEvent('CHAT_CHANGED');
+    assert.deepEqual(scan(), filtered);
+    manager.setWorks('合集', [['甲', true]]);
+    assert.deepEqual(scan(), original);
+    manager.setWorks('合集', [['乙', false]]);
+    await manager.clearChatData();
+    assert.equal(manager.closedWorks.size, 0);
+});
+
+test('关闭作品优先于临时登场、蓝灯、点名和上限，预演与弹窗一致', async () => {
+    const entries = ['[星穹铁道] 甲', '[碧蓝航线] 甲', '[星穹铁道] 常驻'].map((comment, uid) =>
+        ({ uid, comment, world: '合集', key: ['甲'], content: comment, constant: uid === 2, disable: false }));
+    const snapshots = [];
+    const h = createSwitchTestHost({
+        listHook: async () => ({ entries, books: ['合集'] }),
+        confirmBeforeSend: async snap => { snapshots.push(snap); return { action: 'send', uncheckedKeys: [] }; },
+    });
+    await h.kernel.start();
+    await h.kernel.setModuleEnabled('worldbook_switch', true);
+    const manager = h.kernel.getActiveInstances().find(x => x.id === 'worldbook_switch').instance.manager;
+    await manager.refresh();
+    manager.settings.preSendConfirm = true;
+    manager.setWorks('合集', [['星穹铁道', false]]);
+    manager.interventionService.setPlan(manager.chatIdentity, p => {
+        p.remainingRounds = p.totalRounds = 1;
+        p.forceAdd[entryKey('合集', 0)] = { mode: 'guide_appear', title: '甲' };
+    });
+    const preview = await manager.previewNextTurn({ draftUserText: '甲' });
+    assert.equal(preview.forceAddedPredicted.length, 0);
+    assert.deepEqual(preview.greenKept.map(e => Number(e.uid)), [1]);
+    h.chat.push({ is_user: true, mes: '甲' });
+    await h.emitEvent('GENERATION_STARTED', 'normal', {}, false);
+    assert.equal(manager.setWorks('合集', [['星穹铁道', true]]), false);
+    assert.equal(manager.context().extensionPrompts[WSM_GUIDE_PROMPT_KEY], '');
+    const all = structuredClone(entries);
+    await h.emitEvent('WORLDINFO_ENTRIES_LOADED', { all });
+    assert.deepEqual(all.map(e => e.disable), [true, false, true]);
+    const scan = entries => h.emitEvent('WORLDINFO_SCAN_DONE', { activated: { entries }, state: { next: 0 } });
+    const empty = new Map([[0, entries[0]]]);
+    await scan(empty);
+    assert.equal(empty.size, 0);
+    assert.equal(snapshots.length, 0);
+    const restored = new Map(entries.map(e => [e.uid, e]));
+    await scan(restored);
+    assert.deepEqual([...restored.keys()], [1]);
+    assert.deepEqual(snapshots[0].items.map(i => i.entry.uid), [1]);
+});

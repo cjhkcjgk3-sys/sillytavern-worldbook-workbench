@@ -676,11 +676,11 @@ export function createSwitchInterventionService({ storage = null, onChange = nul
         return p.remainingRounds;
     }
 
-    function buildGuideAppearPrompt(scope) {
+    function buildGuideAppearPrompt(scope, allowed = () => true) {
         const p = getPlan(scope);
         if (!p || p.remainingRounds <= 0) return '';
         const guided = Object.entries(p.forceAdd)
-            .filter(([k, cfg]) => cfg?.mode === 'guide_appear' && !p.excludeKeys.includes(k))
+            .filter(([k, cfg]) => cfg?.mode === 'guide_appear' && !p.excludeKeys.includes(k) && allowed(k))
             .map(([k, cfg]) => cfg.title || parseKey(k)?.uid || '指定角色');
         if (!guided.length) return '';
         return `[本轮角色登场参考（仅本次有效，不强制覆盖剧情逻辑）：若当前情境合适，可寻找自然契机让「${guided.join('、')}」登场或产生关联互动；若不合时宜请优先保证叙事自然。]`;
