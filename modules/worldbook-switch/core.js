@@ -92,6 +92,16 @@ export function setEntrySelection(settings, world, uid, selected, allUids) {
     if (values.size) settings.selection[world] = [...values];
     else delete settings.selection[world];
 }
+// Shared by the actual scan and draft preview. Only explicit user text can bypass auto cooldown.
+export function userCooldownMatch(entry, state, text, settings, scanOptions) {
+    if (!text || !settings.userBypassCooldown || entry.disable || !state.cooldown || state.manual) return null;
+    const match = matchEntryKeywords(text, entry.key, {
+        caseSensitive: entry.caseSensitive ?? scanOptions.caseSensitive ?? false,
+        matchWholeWords: entry.matchWholeWords ?? scanOptions.matchWholeWords ?? false,
+    });
+    return match.count ? match : null;
+}
+
 export function status(state, settings, world, uid, round = state.clock + 1, constant = false) {
     const key = entryKey(world, uid);
     const cycle = own(state.auto, key);

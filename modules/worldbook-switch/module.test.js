@@ -4,8 +4,8 @@ import test from 'node:test';
 import { createWorkbenchKernel } from '../../core/kernel.js';
 import { createWorldbookService } from '../../core/worldbook-service.js';
 import { runWorkTurn } from '../../work-turn.js';
-import { entryKey, evaluateGreenCap, evaluateKeepAlive, parseExcludeTags, stripConfiguredXmlBlocks } from './core.js';
-import { WSM_GUIDE_PROMPT_KEY } from './intervention.js';
+import { DEFAULTS, entryKey, evaluateGreenCap, evaluateKeepAlive, parseExcludeTags, stripConfiguredXmlBlocks } from './core.js';
+import { buildPreSendPreview, WSM_GUIDE_PROMPT_KEY } from './intervention.js';
 
 const SYNTHETIC_SWITCH_CASE = JSON.parse(
     fs.readFileSync(new URL('../../test-fixtures/wbw-1214-cases.json', import.meta.url), 'utf8'),
@@ -750,6 +750,25 @@ test('临时加入只用于启用中的正式回合，后台、预演和停用�
         assert.equal(manager.interventionService.hasActivePlan(scope), true);
     }
     await h.kernel.stop();
+});
+
+test('预演与正式过滤一致：草稿点名、手动冻结、暂停、管理范围和临时加入', async () => {
+    const e = { world: '书', uid: 1, key: ['光辉'], content: '资料' };
+    const k = entryKey('书', 1);
+    const state = { clock: 1, auto: { [k]: { round: 1, delay: 0, cooldown: 2 } }, manual: {} };
+    const base = { entries: [e], draftUserText: '光辉', view: { round: 2, state }, settings: { ...DEFAULTS, capEnabled: true } };
+    const preview = patch => buildPreSendPreview({ ...base, ...patch });
+    assert.match((await preview()).greenKept[0].reason, /穿透/);
+    assert.equal((await preview({ draftUserText: '', chat: [{ is_user: true, mes: '光辉' }] })).preFiltered.length, 1);
+    assert.equal((await preview({ settings: { ...DEFAULTS, userBypassCooldown: false } })).preFiltered.length, 1);
+    state.manual[k] = { start: 2, end: 3 };
+    assert.equal((await preview()).preFiltered.length, 1);
+    assert.equal((await preview({ settings: { ...DEFAULTS, enabled: false }, intervention: { excludeKeys: [k] } })).totalPredictedCount, 1);
+    assert.equal((await preview({ entries: [{ ...e, disable: true }], intervention: { forceAdd: { [k]: { mode: 'lore_only' } } } })).forceAddedPredicted.length, 1);
+    const free = await preview({ entries: [{ ...e, uid: 2 }, { ...e, uid: 3 }], settings: { ...base.settings, selection: { '书': ['2'] }, capLimit: 1 }, countTokensAsync: text => text.length });
+    assert.equal(free.totalPredictedCount, 2);
+    assert.equal(free.verifiedTokens, 5);
+    assert.match(free.greenKept[1].reason, /不参与/);
 });
 
 test('0.11.0：最新用户消息仅穿透自动冷却（不动手动冻结、不扫历史、仍受绿灯上限约束）', async () => {

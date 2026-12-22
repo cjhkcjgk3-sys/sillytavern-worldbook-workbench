@@ -1,4 +1,4 @@
-import { ID, settingsWithDefaults, status, managed, evaluateGreenCap, evaluateKeepAlive, matchEntryKeywords, entryDisplayTitle, entryKey, promptText, integer, normalizeSelection } from './core.js';
+import { ID, settingsWithDefaults, status, managed, evaluateGreenCap, evaluateKeepAlive, userCooldownMatch, entryDisplayTitle, entryKey, promptText, integer, normalizeSelection } from './core.js';
 import {
     analyzeWatchedCharacters,
     buildPreSendPreview,
@@ -305,7 +305,7 @@ export class Manager {
         const forceAddObj = activePlan?.remainingRounds > 0 ? (activePlan.forceAdd ?? {}) : {};
 
         const scanOpts = this.adapter.scanOptions?.() ?? {};
-        const latestUserText = (tracked?.anchor?.is_user && !tracked.stopped && this.settings.userBypassCooldown)
+        const latestUserText = (tracked?.anchor?.is_user && !tracked.stopped)
             ? String(tracked.anchor.mes ?? '')
             : '';
         const pfMap = new Map();
@@ -342,15 +342,7 @@ export class Manager {
                 const st = status(state, this.settings, e.world, e.uid, round, Boolean(e.constant));
                 if (st.blocked && !bypassSet.has(k)) {
                     // Latest-user message bypasses AUTO cooldown ONLY (never manual freeze!).
-                    let userBypassMatch = null;
-                    if (latestUserText && st.cooldown > 0 && st.manual === 0 && !wasDisabled) {
-                        const kwOpts = {
-                            caseSensitive: e.caseSensitive ?? scanOpts.caseSensitive ?? false,
-                            matchWholeWords: e.matchWholeWords ?? scanOpts.matchWholeWords ?? false,
-                        };
-                        const m = matchEntryKeywords(latestUserText, e.key, kwOpts);
-                        if (m.count > 0) userBypassMatch = m;
-                    }
+                    const userBypassMatch = userCooldownMatch(e, st, latestUserText, this.settings, scanOpts);
                     if (userBypassMatch) {
                         e.__wbwUserBypassedCooldown = true;
                         e.__wbwUserBypassMatchedKeys = userBypassMatch.matchedKeys.slice(0, 4);
@@ -1058,7 +1050,8 @@ export class Manager {
     // --- Batch D Public Methods ---
     async previewNextTurn({ draftUserText = '', includeTokens = false } = {}) {
         const ctx = this.context();
-        const plan = this.interventionService.getPlan(this.chatIdentity);
+        const scope = this.chatIdentity;
+        const plan = this.interventionService.getPlan(scope);
         const preview = await buildPreSendPreview({
             entries: this.entries,
             chat: ctx?.chat ?? [],
@@ -1071,7 +1064,7 @@ export class Manager {
                 ? text => ctx.getTokenCountAsync(text, 0)
                 : null,
         });
-        this.interventionService.savePreviewSnapshot(this.chatIdentity, preview);
+        if (this.isCurrent() && scope === this.chatIdentity) this.interventionService.savePreviewSnapshot(scope, preview);
         this.track?.('preview_next_turn');
         return preview;
     }
