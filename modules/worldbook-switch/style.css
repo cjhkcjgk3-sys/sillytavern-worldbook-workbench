@@ -896,3 +896,27 @@ dialog.wbw-wsm-confirm-dialog .menu_button {
     text-align: center;
     padding: 16px 8px;
 }
+
+#worldbook-workbench .wsm-work-card > summary {
+    cursor: pointer;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+#worldbook-workbench .wsm-work-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+    gap: 0.35rem 0.8rem;
+}
+#worldbook-workbench .wsm-work-row {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    border-top: 1px solid var(--wbw-border);
+}
+#worldbook-workbench .wsm-work-row .wsm-check {
+    flex: 1;
+    min-width: 0;
+    min-height: 42px;
+    overflow-wrap: anywhere;
+}
+#worldbook-workbench .wsm-work-row button { flex: none; }

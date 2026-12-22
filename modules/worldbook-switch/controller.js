@@ -1,4 +1,4 @@
-import { ID, settingsWithDefaults, status, managed, evaluateGreenCap, evaluateKeepAlive, matchEntryKeywords, entryDisplayTitle, entryKey, promptText, integer, normalizeSelection } from './core.js';
+import { workKey, workClosed, ID, settingsWithDefaults, status, managed, evaluateGreenCap, evaluateKeepAlive, userCooldownMatch, entryDisplayTitle, entryKey, promptText, integer, normalizeSelection } from './core.js';
 import {
     analyzeWatchedCharacters,
     buildPreSendPreview,
@@ -7,7 +7,7 @@ import {
     inspectTriggerEvidence,
     WSM_GUIDE_PROMPT_KEY,
 } from './intervention.js';
-import { DRAFT, derive, nextRound, draftFor, applyDraft, buildStart, readStart, readDelta, writeStart, writeDelta, writeWsm, writeDeltaToSwipes, removeDelta, clearInherited, stripAll, findAnchor, isReply } from './timeline.js';
+import { CLOSED_WORKS, DRAFT, derive, nextRound, draftFor, applyDraft, buildStart, readStart, readDelta, writeStart, writeDelta, writeWsm, writeDeltaToSwipes, removeDelta, clearInherited, stripAll, findAnchor, isReply } from './timeline.js';
 
 const EVENTS = ['WORLDINFO_ENTRIES_LOADED', 'WORLD_INFO_ACTIVATED', 'GENERATE_AFTER_DATA', 'CHAT_COMPLETION_SETTINGS_READY', 'GENERATION_STARTED', 'GENERATION_ENDED', 'GENERATION_STOPPED', 'MESSAGE_RECEIVED', 'CHAT_CHANGED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED', 'MESSAGE_DELETED', 'MESSAGE_SWIPED', 'WORLDINFO_SETTINGS_UPDATED', 'WORLDINFO_UPDATED', 'CHARACTER_EDITED', 'PERSONA_CHANGED'];
 const OPTIONAL_EVENTS = ['WORLDINFO_SCAN_DONE','TOOL_CALLS_PERFORMED', 'MESSAGE_SWIPE_DELETED', 'MESSAGE_SENT'];
@@ -149,6 +149,25 @@ export class Manager {
         this.context().saveSettingsDebounced();
         this.touch();
     }
+    get closedWorks() {
+        const saved = this.context().chatMetadata?.[CLOSED_WORKS];
+        return new Set(Array.isArray(saved) ? saved : []);
+    }
+    setWorks(world, changes) {
+        const ctx = this.context();
+        if (this.busy || !ctx.getCurrentChatId() || !ctx.chatMetadata) return false;
+        const closed = this.closedWorks;
+        for (const [name, enabled] of changes) {
+            const key = workKey(world, name);
+            if (enabled) closed.delete(key);
+            else closed.add(key);
+        }
+        if (closed.size) ctx.chatMetadata[CLOSED_WORKS] = [...closed];
+        else delete ctx.chatMetadata[CLOSED_WORKS];
+        (ctx.saveMetadataDebounced ?? ctx.saveMetadata)?.call(ctx);
+        this.touch();
+        return true;
+    }
     changeChat() {
         try { this.context()?.setExtensionPrompt?.(WSM_GUIDE_PROMPT_KEY, '', 1, 0, false, 0); } catch {}
         this.pending = null;
@@ -232,7 +251,12 @@ export class Manager {
             return;
         }
         // Apply 1-turn guide_appear writing prompt ONLY when user explicitly chose "guide_appear" (never on "lore_only"!)
-        const guidePrompt = this.settings.enabled ? this.interventionService.buildGuideAppearPrompt(this.chatIdentity) : '';
+        const closed = this.closedWorks;
+        const guidePrompt = this.settings.enabled ? this.interventionService.buildGuideAppearPrompt(this.chatIdentity, key => {
+            if (!closed.size) return true;
+            const entry = this.entries.find(e => entryKey(e.world, e.uid) === key);
+            return entry && !workClosed(closed, entry);
+        }) : '';
         this.context()?.setExtensionPrompt?.(WSM_GUIDE_PROMPT_KEY, guidePrompt, 1, 0, false, 0);
         if (p && p.toolContinuation && p.phase !== 'done' && p.chat === this.chatIdentity) {
             // Tool-call follow-up request: same reply, same round, keep earlier evidence.
@@ -305,9 +329,10 @@ export class Manager {
         const forceAddObj = activePlan?.remainingRounds > 0 ? (activePlan.forceAdd ?? {}) : {};
 
         const scanOpts = this.adapter.scanOptions?.() ?? {};
-        const latestUserText = (tracked?.anchor?.is_user && !tracked.stopped && this.settings.userBypassCooldown)
+        const latestUserText = (tracked?.anchor?.is_user && !tracked.stopped)
             ? String(tracked.anchor.mes ?? '')
             : '';
+        const closed = this.closedWorks;
         const pfMap = new Map();
         const surviving = [];
         for (const entries of Object.values(payload)) {
@@ -315,6 +340,10 @@ export class Manager {
             for (const e of entries) {
                 if (!e) continue;
                 const k = entryKey(e.world, e.uid);
+                if (workClosed(closed, e)) {
+                    e.disable = true;
+                    continue;
+                }
                 const wasDisabled = Boolean(e.disable);
                 delete e.__wbwUserBypassedCooldown;
                 delete e.__wbwUserBypassMatchedKeys;
@@ -342,15 +371,7 @@ export class Manager {
                 const st = status(state, this.settings, e.world, e.uid, round, Boolean(e.constant));
                 if (st.blocked && !bypassSet.has(k)) {
                     // Latest-user message bypasses AUTO cooldown ONLY (never manual freeze!).
-                    let userBypassMatch = null;
-                    if (latestUserText && st.cooldown > 0 && st.manual === 0 && !wasDisabled) {
-                        const kwOpts = {
-                            caseSensitive: e.caseSensitive ?? scanOpts.caseSensitive ?? false,
-                            matchWholeWords: e.matchWholeWords ?? scanOpts.matchWholeWords ?? false,
-                        };
-                        const m = matchEntryKeywords(latestUserText, e.key, kwOpts);
-                        if (m.count > 0) userBypassMatch = m;
-                    }
+                    const userBypassMatch = userCooldownMatch(e, st, latestUserText, this.settings, scanOpts);
                     if (userBypassMatch) {
                         e.__wbwUserBypassedCooldown = true;
                         e.__wbwUserBypassMatchedKeys = userBypassMatch.matchedKeys.slice(0, 4);
@@ -406,6 +427,11 @@ export class Manager {
                 this.capWarning = 'WORLDINFO_SCAN_DONE 数据不兼容，绿灯上限已停用。';
             }
             return;
+        }
+        // Reject entries restored by other listeners before cap, confirmation and shard hydration.
+        const closed = this.closedWorks;
+        if (closed.size) {
+            for (const [key, entry] of accepted) if (workClosed(closed, entry)) accepted.delete(key);
         }
         const opts = this.adapter.scanOptions?.() ?? {};
         const maxSteps = Number(opts.maxRecursionSteps) || 0;
@@ -1058,9 +1084,11 @@ export class Manager {
     // --- Batch D Public Methods ---
     async previewNextTurn({ draftUserText = '', includeTokens = false } = {}) {
         const ctx = this.context();
-        const plan = this.interventionService.getPlan(this.chatIdentity);
+        const scope = this.chatIdentity;
+        const plan = this.interventionService.getPlan(scope);
+        const closed = this.closedWorks;
         const preview = await buildPreSendPreview({
-            entries: this.entries,
+            entries: this.settings.enabled && closed.size ? this.entries.filter(e => !workClosed(closed, e)) : this.entries,
             chat: ctx?.chat ?? [],
             draftUserText,
             view: this.view,
@@ -1071,7 +1099,7 @@ export class Manager {
                 ? text => ctx.getTokenCountAsync(text, 0)
                 : null,
         });
-        this.interventionService.savePreviewSnapshot(this.chatIdentity, preview);
+        if (this.isCurrent() && scope === this.chatIdentity) this.interventionService.savePreviewSnapshot(scope, preview);
         this.track?.('preview_next_turn');
         return preview;
     }

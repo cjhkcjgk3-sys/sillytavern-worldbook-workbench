@@ -7,7 +7,7 @@
  */
 
 import { extractBodyScope } from '../../core/body-scope.js';
-import { entryDisplayTitle, entryKey, evaluateGreenCap, integer, managed, parseKey, status } from './core.js';
+import { entryDisplayTitle, entryKey, evaluateGreenCap, integer, managed, parseKey, status, userCooldownMatch } from './core.js';
 import { isAnchorAt, isReply, readDelta } from './timeline.js';
 
 export const WSM_EXTRA_STORAGE_KEY = 'wbw_wsm_insights_v1';
@@ -103,6 +103,7 @@ export async function buildPreSendPreview({
     intervention = null,
     countTokensAsync = null,
 }) {
+    if (!settings.enabled) intervention = null;
     const simulatedChat = draftUserText && String(draftUserText).trim()
         ? [...chat, { is_user: true, mes: String(draftUserText) }]
         : [...chat];
@@ -132,6 +133,8 @@ export async function buildPreSendPreview({
     const preFiltered = [];
     const excludedByIntervention = [];
     const matchedGreenCandidates = [];
+    const userBypassed = new Set();
+    const contentByKey = new Map();
     const caveats = [
         '本预演为本地无副作用推算，不发送真实请求、不消耗冷却或写作要求轮数。',
         '若世界书含随机概率触发、包含组权重、递归链路或其他扩展动态改写，实际请求可能与预演存在差异；正式生成后可在楼层明细中对照。',
@@ -149,8 +152,10 @@ export async function buildPreSendPreview({
     }
 
     for (const rawEntry of entries) {
-        if (!rawEntry || rawEntry.disable) continue;
+        if (!rawEntry) continue;
         const key = entryKey(rawEntry.world, rawEntry.uid);
+        if (rawEntry.disable && !forceAddMap.has(key)) continue;
+        contentByKey.set(key, String(rawEntry.content ?? ''));
         const title = entryDisplayTitle(rawEntry);
         const charLen = String(rawEntry.content ?? '').length;
 
@@ -169,7 +174,9 @@ export async function buildPreSendPreview({
 
         // 2. Cooldown / Manual Freeze pre-filter (unless bypassed for this round!)
         const st = status(state, settings, rawEntry.world, rawEntry.uid, round, Boolean(rawEntry.constant));
-        if (st.blocked && !bypassCooldownSet.has(key) && !forceAddMap.has(key)) {
+        const checkBlock = st.blocked && !bypassCooldownSet.has(key) && !forceAddMap.has(key);
+        if (checkBlock && userCooldownMatch(rawEntry, st, draftUserText, settings, scanOptions)) userBypassed.add(key);
+        if (checkBlock && !userBypassed.has(key)) {
             const reasons = [];
             if (st.cooldown > 0) reasons.push(`自动冷却余 ${st.cooldown} 回合`);
             if (st.manual > 0) reasons.push(`手动冻结余 ${st.manual} 回合`);
@@ -252,10 +259,7 @@ export async function buildPreSendPreview({
             new Set(),
             intervention,
         );
-        const lookupLen = (w, u) => {
-            const e = entries.find(x => String(x.world) === String(w) && String(x.uid) === String(u));
-            return String(e?.content ?? '').length;
-        };
+        const lookupLen = (w, u) => contentByKey.get(entryKey(w, u))?.length ?? 0;
         greenKept = evalRes.kept.map(item => ({
             ...item,
             charLen: lookupLen(item.world, item.uid),
@@ -273,17 +277,24 @@ export async function buildPreSendPreview({
             charLen: lookupLen(item.world, item.uid),
             reason: `预计因仅 AI 提及未达门槛跳过（AI ${item.aiHits} / 需 ≥${item.minRequired}）`,
         }));
-    } else {
-        greenKept = matchedGreenCandidates.map(e => ({
+    }
+    // The host keeps triggered entries outside the cap's scope. They cost no managed slots.
+    const capped = settings.enabled && settings.capEnabled;
+    for (const e of matchedGreenCandidates) {
+        if (capped && !e.vectorized && managed(settings, e.world, e.uid, false)) continue;
+        greenKept.push({
             key: entryKey(e.world, e.uid),
             world: String(e.world),
             uid: String(e.uid),
             title: entryDisplayTitle(e),
             charLen: String(e.content ?? '').length,
-            reason: '关键词命中（当前未开启绿灯上限）',
-        }));
+            reason: capped ? '关键词命中（不参与绿灯名额竞争）' : '关键词命中（当前未开启绿灯上限）',
+        });
     }
 
+    for (const item of [...constantPredicted, ...greenKept, ...capSkipped, ...aiBelowMin]) {
+        if (userBypassed.has(item.key)) item.reason = '草稿点名穿透自动冷却 · ' + item.reason;
+    }
     const allPredictedInject = [...constantPredicted, ...forceAddedPredicted, ...greenKept];
     const totalPredictedChars = allPredictedInject.reduce((acc, x) => acc + (x.charLen || 0), 0);
     const addedInterventionChars = forceAddedPredicted.reduce((acc, x) => acc + (x.charLen || 0), 0);
@@ -291,7 +302,7 @@ export async function buildPreSendPreview({
     let verifiedTokens = null;
     if (typeof countTokensAsync === 'function' && allPredictedInject.length) {
         const combined = allPredictedInject
-            .map(item => entries.find(e => String(e.world) === String(item.world) && String(e.uid) === String(item.uid))?.content || '')
+            .map(item => contentByKey.get(item.key) || '')
             .join('\n');
         if (combined) {
             try {
@@ -665,11 +676,11 @@ export function createSwitchInterventionService({ storage = null, onChange = nul
         return p.remainingRounds;
     }
 
-    function buildGuideAppearPrompt(scope) {
+    function buildGuideAppearPrompt(scope, allowed = () => true) {
         const p = getPlan(scope);
         if (!p || p.remainingRounds <= 0) return '';
         const guided = Object.entries(p.forceAdd)
-            .filter(([k, cfg]) => cfg?.mode === 'guide_appear' && !p.excludeKeys.includes(k))
+            .filter(([k, cfg]) => cfg?.mode === 'guide_appear' && !p.excludeKeys.includes(k) && allowed(k))
             .map(([k, cfg]) => cfg.title || parseKey(k)?.uid || '指定角色');
         if (!guided.length) return '';
         return `[本轮角色登场参考（仅本次有效，不强制覆盖剧情逻辑）：若当前情境合适，可寻找自然契机让「${guided.join('、')}」登场或产生关联互动；若不合时宜请优先保证叙事自然。]`;

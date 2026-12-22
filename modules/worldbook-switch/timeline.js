@@ -12,6 +12,7 @@
 import { applyInjection, prune, integer } from './core.js';
 
 export const KEY = 'wsm';
+export const CLOSED_WORKS = 'wsm_closed_works';
 export const DRAFT = 'wsm_draft';
 export const VERSION = 1;
 
@@ -263,6 +264,7 @@ export function stripAll(chat, meta) {
         if (plain(m?.extra?.[KEY])) { delete m.extra[KEY]; n++; }
         for (const info of Array.isArray(m?.swipe_info) ? m.swipe_info : []) if (plain(info?.extra?.[KEY])) { delete info.extra[KEY]; n++; }
     }
+    if (meta && Object.hasOwn(meta, CLOSED_WORKS)) { delete meta[CLOSED_WORKS]; n++; }
     if (meta && Object.hasOwn(meta, DRAFT)) { delete meta[DRAFT]; n++; }
     return n;
 }
