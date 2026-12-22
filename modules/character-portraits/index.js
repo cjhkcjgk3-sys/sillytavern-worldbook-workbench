@@ -19,6 +19,16 @@ import {
     stripCommonRootFolder,
 } from './core.js';
 import { decodeImageBlob, preprocessPortraitBlob, preprocessPortraitImage } from './preprocess.js';
+import {
+    clearReviewState,
+    formatReviewReport,
+    getCharacterReviewSummary,
+    getReviewMark,
+    loadReviewState,
+    saveReviewState,
+    setReviewMark,
+    summarizeReview,
+} from './review.js';
 import { createPortraitStorage } from './storage.js';
 import { createPortraitViewer } from './viewer.js';
 import { parseZipEntries } from './zip-reader.js';
@@ -83,6 +93,11 @@ export async function mount(modCtx) {
     let galleryWork = '';
     let galleryView = 'grid'; // 'grid' | 'list'
     let galleryPage = 1;
+    let reviewState = loadReviewState(localStore);
+    let reviewBarOpen = false;
+    let reviewOnlyFlagged = false;
+    let reviewClearArmed = false;
+    let reviewClearTimer = null;
     const PAGE_SIZE = 24;
 
     let settings = normalizeSettings(readJsonStorage(localStore, SETTINGS_STORAGE_KEY, {}));
@@ -696,6 +711,87 @@ export async function mount(modCtx) {
         return storage.getSkinPreviewUrl(charId, skinId, s?.updatedAt || '');
     }
 
+    function persistReview(nextState) {
+        reviewState = nextState;
+        saveReviewState(localStore, reviewState);
+    }
+
+    function getCurrentFilteredChars() {
+        const works = listWorksFromManifest(manifest);
+        if (galleryWork && !works.includes(galleryWork)) galleryWork = '';
+        let list = filterAndSortCharacters(manifest, { query: galleryQuery, work: galleryWork });
+        if (reviewOnlyFlagged) {
+            list = list.filter(ch => getCharacterReviewSummary(reviewState, ch).badCount > 0);
+        }
+        return list;
+    }
+
+    function buildFilterLabel() {
+        const parts = [galleryWork || '全部作品'];
+        if (galleryQuery.trim()) parts.push(`搜索「${galleryQuery.trim()}」`);
+        if (reviewOnlyFlagged) parts.push('仅看 ✗ 异常');
+        return parts.join(' · ');
+    }
+
+    function openReviewReportModal(text) {
+        if (!hasDom) return;
+        closeModal();
+        const box = el('div', undefined, 'wbw-cp-modal wbw-cp-modal-wide');
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-label', '立绘审核日志');
+        const head = el('div', undefined, 'wbw-module-row-head');
+        const closeBtn = el('button', '×', 'menu_button');
+        closeBtn.type = 'button';
+        closeBtn.addEventListener('click', closeModal);
+        head.append(el('strong', '立绘人工审核日志（可全选复制发给 AI 处理）'), closeBtn);
+        const ta = document.createElement('textarea');
+        ta.className = 'text_pole wbw-cp-review-textarea';
+        ta.readOnly = true;
+        ta.rows = 14;
+        ta.value = text;
+        const acts = el('div', undefined, 'wbw-actions');
+        const selBtn = el('button', '全选', 'menu_button');
+        selBtn.type = 'button';
+        selBtn.addEventListener('click', () => { ta.focus(); ta.select(); });
+        const dlBtn = el('button', '下载 .txt', 'menu_button');
+        dlBtn.type = 'button';
+        dlBtn.addEventListener('click', () => downloadReviewReport(text));
+        const closeFootBtn = el('button', '关闭', 'menu_button');
+        closeFootBtn.type = 'button';
+        closeFootBtn.addEventListener('click', closeModal);
+        acts.append(selBtn, dlBtn, closeFootBtn);
+        box.append(head, ta, acts);
+        mountTopLayerModal(box, { canClose: () => true });
+        setTimeout(() => { try { ta.focus(); ta.select(); } catch {} }, 30);
+    }
+
+    async function copyReviewReport(entries) {
+        const text = formatReviewReport(reviewState, entries, { filterLabel: buildFilterLabel() });
+        try {
+            if (navigator?.clipboard?.writeText) {
+                await navigator.clipboard.writeText(text);
+                showSendToast('已复制审核异常日志，直接粘贴发给 AI 处理即可。', { tone: 'ok', durationMs: 4200 });
+                setStatus('已复制审核异常日志到剪贴板。');
+                return;
+            }
+        } catch {}
+        openReviewReportModal(text);
+    }
+
+    function downloadReviewReport(text) {
+        if (!hasDom) return;
+        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `wbw-portrait-review-${new Date().toISOString().slice(0, 10)}.txt`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setStatus('已下载立绘审核日志。');
+    }
+
     const viewer = createPortraitViewer({
         resolveImageUrl: resolvePreviewUrl,
         onSetActiveSkin: (entry) => {
@@ -712,9 +808,16 @@ export async function mount(modCtx) {
             renderPanel();
         },
         onSendToBatch: portraitsBridge ? sendEntryToBatch : null,
+        getReviewMark: (entry) => getReviewMark(reviewState, entry),
+        onReviewMark: (entry, status, idx) => {
+            persistReview(setReviewMark(reviewState, entry, status, idx));
+        },
+        getReviewSummary: (entries) => summarizeReview(reviewState, entries),
+        onReviewExport: (entries) => { void copyReviewReport(entries); },
+        onClose: () => renderPanel(),
     });
 
-    function openGalleryPreview(filteredChars, targetCharId, targetSkinId = '') {
+    function openGalleryPreview(filteredChars, targetCharId, targetSkinId = '', { reviewMode = false, startIndex = -1 } = {}) {
         const sc = scopeOf(ctx());
         const flat = buildFlatPreviewList(filteredChars, {
             getActiveSkinId: (ch) => resolveEffectiveSkinId(ch, tracker.getSkinOverride(sc, ch.id)),
@@ -723,10 +826,13 @@ export async function mount(modCtx) {
             setStatus('当前筛选范围内没有可预览的图片。');
             return;
         }
-        let startIdx = flat.findIndex(e => e.charId === targetCharId && (!targetSkinId || e.skinId === targetSkinId));
-        if (startIdx < 0) startIdx = flat.findIndex(e => e.charId === targetCharId);
-        if (startIdx < 0) startIdx = 0;
-        viewer.open(flat, startIdx);
+        let startIdx = startIndex;
+        if (startIdx < 0) {
+            startIdx = flat.findIndex(e => e.charId === targetCharId && (!targetSkinId || e.skinId === targetSkinId));
+            if (startIdx < 0) startIdx = flat.findIndex(e => e.charId === targetCharId);
+            if (startIdx < 0) startIdx = 0;
+        }
+        viewer.open(flat, startIdx, { reviewMode });
     }
 
     portraitsBridge?.registerProvider({
@@ -1141,8 +1247,11 @@ export async function mount(modCtx) {
         // Character & skins gallery browser (search + work filter + grid/list + pagination + fullscreen viewer)
         const listCard = el('div', undefined, 'wbw-card wbw-cp-card');
         const works = listWorksFromManifest(manifest);
-        if (galleryWork && !works.includes(galleryWork)) galleryWork = '';
-        const filteredChars = filterAndSortCharacters(manifest, { query: galleryQuery, work: galleryWork });
+        const filteredChars = getCurrentFilteredChars();
+        const flatScopeEntries = buildFlatPreviewList(filteredChars, {
+            getActiveSkinId: (ch) => resolveEffectiveSkinId(ch, tracker.getSkinOverride(sc, ch.id)),
+        });
+        const reviewSum = summarizeReview(reviewState, flatScopeEntries);
         const totalPages = Math.max(1, Math.ceil(filteredChars.length / PAGE_SIZE));
         if (galleryPage > totalPages) galleryPage = totalPages;
         if (galleryPage < 1) galleryPage = 1;
@@ -1151,6 +1260,7 @@ export async function mount(modCtx) {
 
         const listHead = el('div', undefined, 'wbw-module-row-head');
         listHead.append(el('strong', `立绘浏览与清单（${filteredChars.length}/${chars.length} 角色）`));
+        const headActions = el('div', undefined, 'wbw-actions wbw-cp-head-actions');
         const openViewerBtn = el('button', '全屏阅览（左滑/右滑）', 'menu_button');
         openViewerBtn.type = 'button';
         openViewerBtn.disabled = !storage || !filteredChars.length || totalSkins === 0;
@@ -1158,7 +1268,19 @@ export async function mount(modCtx) {
             const firstWithSkin = filteredChars.find(ch => Object.keys(ch.skins || {}).length > 0);
             if (firstWithSkin) openGalleryPreview(filteredChars, firstWithSkin.id);
         });
-        listHead.append(openViewerBtn);
+        const reviewToggleLabel = reviewSum.allBadCount > 0
+            ? `审核模式（✗${reviewSum.allBadCount}）`
+            : '审核模式';
+        const reviewToggleBtn = el('button', reviewToggleLabel, `menu_button wbw-cp-review-toggle${reviewBarOpen ? ' is-active' : ''}`);
+        reviewToggleBtn.type = 'button';
+        reviewToggleBtn.title = '一键进入电脑端人工审核模式：✓ 正常 / ✗ 异常 自动切下一张';
+        reviewToggleBtn.disabled = !storage || totalSkins === 0;
+        reviewToggleBtn.addEventListener('click', () => {
+            reviewBarOpen = !reviewBarOpen;
+            renderPanel();
+        });
+        headActions.append(openViewerBtn, reviewToggleBtn);
+        listHead.append(headActions);
         listCard.append(listHead);
 
         const filterBar = el('div', undefined, 'wbw-cp-filter-bar');
@@ -1207,6 +1329,78 @@ export async function mount(modCtx) {
         filterBar.append(searchInp, workSel, viewBtn);
         listCard.append(filterBar);
 
+        if (reviewBarOpen || reviewSum.allReviewedCount > 0 || reviewOnlyFlagged) {
+            const revBar = el('div', undefined, 'wbw-cp-review-bar');
+            const revInfo = el(
+                'small',
+                `审核进度：已审 ${reviewSum.reviewed} / ${reviewSum.total} · ✓ 正常 ${reviewSum.okCount} · ✗ 异常 ${reviewSum.badCount} · 剩 ${reviewSum.remaining}`
+                    + (reviewSum.allBadCount > reviewSum.badCount ? `（范围外另有 ✗ ${reviewSum.allBadCount - reviewSum.badCount}）` : ''),
+            );
+            const revActs = el('div', undefined, 'wbw-actions');
+
+            const startIdx = reviewSum.firstUnreviewedIndex >= 0 ? reviewSum.firstUnreviewedIndex : 0;
+            const startBtnText = reviewSum.reviewed > 0 && reviewSum.firstUnreviewedIndex >= 0
+                ? `继续审核（第 ${startIdx + 1} 张）`
+                : (reviewSum.total > 0 && reviewSum.remaining === 0 ? '从头复核' : '开始审核');
+            const startRevBtn = el('button', startBtnText, 'menu_button wbw-cp-btn-ok');
+            startRevBtn.type = 'button';
+            startRevBtn.disabled = !flatScopeEntries.length;
+            startRevBtn.addEventListener('click', () => {
+                openGalleryPreview(filteredChars, '', '', { reviewMode: true, startIndex: startIdx });
+            });
+
+            const flaggedBtn = el('button', reviewOnlyFlagged ? '显示全部' : `只看 ✗ 问题（${reviewSum.allBadCount}）`, 'menu_button');
+            flaggedBtn.type = 'button';
+            flaggedBtn.disabled = !reviewOnlyFlagged && reviewSum.allBadCount === 0;
+            flaggedBtn.addEventListener('click', () => {
+                reviewOnlyFlagged = !reviewOnlyFlagged;
+                galleryPage = 1;
+                renderPanel();
+            });
+
+            const copyLogBtn = el('button', '复制异常日志', 'menu_button');
+            copyLogBtn.type = 'button';
+            copyLogBtn.disabled = reviewSum.allReviewedCount === 0;
+            copyLogBtn.addEventListener('click', () => { void copyReviewReport(flatScopeEntries); });
+
+            const dlLogBtn = el('button', '下载日志', 'menu_button');
+            dlLogBtn.type = 'button';
+            dlLogBtn.disabled = reviewSum.allReviewedCount === 0;
+            dlLogBtn.addEventListener('click', () => {
+                downloadReviewReport(formatReviewReport(reviewState, flatScopeEntries, { filterLabel: buildFilterLabel() }));
+            });
+
+            const clearBtn = el('button', reviewClearArmed ? '再点确认清空' : '清空记录', 'menu_button');
+            clearBtn.type = 'button';
+            clearBtn.disabled = reviewSum.allReviewedCount === 0;
+            clearBtn.addEventListener('click', () => {
+                if (!reviewClearArmed) {
+                    reviewClearArmed = true;
+                    if (reviewClearTimer !== null) clearTimeout(reviewClearTimer);
+                    reviewClearTimer = setTimeout(() => {
+                        reviewClearArmed = false;
+                        reviewClearTimer = null;
+                        if (!disposed) renderPanel();
+                    }, 4000);
+                    renderPanel();
+                    return;
+                }
+                if (reviewClearTimer !== null) {
+                    clearTimeout(reviewClearTimer);
+                    reviewClearTimer = null;
+                }
+                reviewClearArmed = false;
+                reviewOnlyFlagged = false;
+                persistReview(clearReviewState(localStore));
+                setStatus('已清空本机立绘审核记录。');
+                renderPanel();
+            });
+
+            revActs.append(startRevBtn, flaggedBtn, copyLogBtn, dlLogBtn, clearBtn);
+            revBar.append(revInfo, revActs);
+            listCard.append(revBar);
+        }
+
         if (!chars.length) {
             listCard.append(el('small', '还没有登记任何角色。先在上面添加角色名，再上传 1 张或多张皮肤立绘即可试跑。', 'wbw-muted-text'));
         } else if (!filteredChars.length) {
@@ -1250,6 +1444,16 @@ export async function mount(modCtx) {
                     }
                     const skinCountTag = skinIds.length > 1 ? el('span', `${skinIds.length} 皮`, 'wbw-cp-tile-count') : null;
                     if (skinCountTag) thumbBtn.append(skinCountTag);
+                    const chRev = getCharacterReviewSummary(reviewState, ch, effSkin);
+                    if (chRev.badCount > 0 || chRev.effStatus === 'ok') {
+                        const revTag = el(
+                            'span',
+                            chRev.badCount > 0 ? (chRev.badCount > 1 ? `✗ ${chRev.badCount}` : '✗') : '✓',
+                            'wbw-cp-tile-review',
+                        );
+                        revTag.dataset.status = chRev.badCount > 0 ? 'bad' : 'ok';
+                        thumbBtn.append(revTag);
+                    }
 
                     const meta = el('div', undefined, 'wbw-cp-tile-meta');
                     meta.append(
@@ -1303,7 +1507,14 @@ export async function mount(modCtx) {
                     if (ch.aliases?.length) titleWrap.append(el('small', `（别名：${ch.aliases.join('、')}）`, 'wbw-muted-text'));
                     const stateBadge = el('span', stateText, 'wbw-badge');
                     stateBadge.dataset.tone = stateTone;
-                    top.append(thumbBtn, titleWrap, stateBadge);
+                    const chRev = getCharacterReviewSummary(reviewState, ch, effSkin);
+                    top.append(thumbBtn, titleWrap);
+                    if (chRev.badCount > 0 || chRev.effStatus === 'ok') {
+                        const revBadge = el('span', chRev.badCount > 0 ? `✗ ${chRev.badCount}` : '✓', 'wbw-cp-row-review');
+                        revBadge.dataset.status = chRev.badCount > 0 ? 'bad' : 'ok';
+                        top.append(revBadge);
+                    }
+                    top.append(stateBadge);
                     row.append(top);
 
                     const ctl = el('div', undefined, 'wbw-actions');
@@ -1462,6 +1673,10 @@ export async function mount(modCtx) {
 
     function unmount() {
         disposed = true;
+        if (reviewClearTimer !== null) {
+            clearTimeout(reviewClearTimer);
+            reviewClearTimer = null;
+        }
         viewer.dispose();
         closeModal();
         clearSendToast();

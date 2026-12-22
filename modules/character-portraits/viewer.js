@@ -23,15 +23,25 @@ export function createPortraitViewer({
     onSetActiveSkin = null,
     onQueueResend = null,
     onSendToBatch = null,
+    getReviewMark = null,
+    onReviewMark = null,
+    getReviewSummary = null,
+    onReviewExport = null,
+    onClose = null,
 } = {}) {
     let entries = [];
     let position = -1;
     let loadSeq = 0;
     let historyGuard = false;
+    let reviewMode = false;
+    let flashTimer = null;
+    let prefetchCache = new Map();
     let dialog = null;
     let viewport = null;
     let imgEl = null;
     let counterEl = null;
+    let reviewPillEl = null;
+    let reviewExportBtn = null;
     let captionEl = null;
     let zoomLabelEl = null;
     let prevBtn = null;
@@ -39,6 +49,14 @@ export function createPortraitViewer({
     let setSkinBtn = null;
     let resendBtn = null;
     let batchBtn = null;
+    let actionRow = null;
+    let reviewRow = null;
+    let reviewPrevBtn = null;
+    let reviewBadBtn = null;
+    let reviewOkBtn = null;
+    let reviewSkipBtn = null;
+    let reviewClearBtn = null;
+    let reviewNoticeEl = null;
     let gestures = null;
     let keyHandler = null;
     let popHandler = null;
@@ -67,7 +85,16 @@ export function createPortraitViewer({
         const shell = el('div', undefined, 'wbw-cp-viewer-shell');
 
         const topBar = el('div', undefined, 'wbw-cp-viewer-top');
+        const leftGroup = el('div', undefined, 'wbw-cp-viewer-top-left');
         counterEl = el('span', '0 / 0', 'wbw-cp-viewer-counter');
+        reviewPillEl = el('span', '', 'wbw-cp-viewer-review-pill');
+        reviewPillEl.hidden = true;
+        reviewExportBtn = el('button', '复制异常', 'menu_button wbw-cp-viewer-export');
+        reviewExportBtn.type = 'button';
+        reviewExportBtn.hidden = true;
+        reviewExportBtn.addEventListener('click', () => onReviewExport?.(entries));
+        leftGroup.append(counterEl, reviewPillEl, reviewExportBtn);
+
         const zoomGroup = el('div', undefined, 'wbw-cp-viewer-zoom');
         const zoomOutBtn = el('button', '−', 'menu_button');
         zoomOutBtn.type = 'button';
@@ -87,7 +114,7 @@ export function createPortraitViewer({
         closeBtn.type = 'button';
         closeBtn.setAttribute('aria-label', '关闭预览');
         closeBtn.addEventListener('click', () => close());
-        topBar.append(counterEl, zoomGroup, closeBtn);
+        topBar.append(leftGroup, zoomGroup, closeBtn);
 
         viewport = el('div', undefined, 'wbw-cp-viewer-viewport');
         imgEl = document.createElement('img');
@@ -111,7 +138,7 @@ export function createPortraitViewer({
         nextBtn.addEventListener('click', () => move(1));
         navRow.append(prevBtn, captionEl, nextBtn);
 
-        const actionRow = el('div', undefined, 'wbw-cp-viewer-actions');
+        actionRow = el('div', undefined, 'wbw-cp-viewer-actions');
         setSkinBtn = el('button', '设为本聊天皮肤', 'menu_button');
         setSkinBtn.type = 'button';
         setSkinBtn.addEventListener('click', () => {
@@ -138,7 +165,34 @@ export function createPortraitViewer({
         if (!onSendToBatch) batchBtn.hidden = true;
         actionRow.append(setSkinBtn, resendBtn, batchBtn);
 
-        bottomBar.append(navRow, actionRow);
+        reviewRow = el('div', undefined, 'wbw-cp-viewer-review-row');
+        reviewRow.hidden = true;
+        reviewPrevBtn = el('button', '← 上一张', 'menu_button');
+        reviewPrevBtn.type = 'button';
+        reviewPrevBtn.addEventListener('click', () => move(-1));
+        reviewBadBtn = el('button', '✗ 有问题 [X]', 'menu_button wbw-cp-btn-bad');
+        reviewBadBtn.type = 'button';
+        reviewBadBtn.title = '记录编号与名称并自动切下一张（快捷键 X / F / 2）';
+        reviewBadBtn.addEventListener('click', () => markAndAdvance('bad'));
+        reviewOkBtn = el('button', '✓ 没问题 [空格]', 'menu_button wbw-cp-btn-ok');
+        reviewOkBtn.type = 'button';
+        reviewOkBtn.title = '标记通过并自动切下一张（快捷键 空格 / Enter / G / 1）';
+        reviewOkBtn.addEventListener('click', () => markAndAdvance('ok'));
+        reviewSkipBtn = el('button', '跳过 →', 'menu_button');
+        reviewSkipBtn.type = 'button';
+        reviewSkipBtn.title = '不改当前标记，直接看下一张（快捷键 → / D）';
+        reviewSkipBtn.addEventListener('click', () => move(1));
+        reviewClearBtn = el('button', '清除标记 [U]', 'menu_button wbw-cp-btn-clear');
+        reviewClearBtn.type = 'button';
+        reviewClearBtn.title = '取消当前这张的 ✓/✗ 标记（快捷键 U）';
+        reviewClearBtn.addEventListener('click', () => clearCurrentMark());
+        reviewRow.append(reviewPrevBtn, reviewBadBtn, reviewOkBtn, reviewSkipBtn, reviewClearBtn);
+
+        reviewNoticeEl = el('div', '', 'wbw-cp-viewer-review-notice');
+        reviewNoticeEl.setAttribute('aria-live', 'polite');
+        reviewNoticeEl.hidden = true;
+
+        bottomBar.append(navRow, reviewRow, reviewNoticeEl, actionRow);
         shell.append(topBar, viewport, bottomBar);
         dialog.append(shell);
 
@@ -160,19 +214,60 @@ export function createPortraitViewer({
 
         keyHandler = (e) => {
             if (!dialog || dialog.hidden) return;
+            const targetTag = e.target?.tagName?.toLowerCase?.() || '';
+            if (targetTag === 'input' || targetTag === 'textarea' || targetTag === 'select') return;
             if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
                 close();
-            } else if (e.key === 'ArrowRight') {
-                e.preventDefault();
-                e.stopPropagation();
-                move(1);
-            } else if (e.key === 'ArrowLeft') {
-                e.preventDefault();
-                e.stopPropagation();
-                move(-1);
-            } else if (e.key === '+' || e.key === '=') {
+                return;
+            }
+            if (reviewMode) {
+                if (e.key === ' ' || e.key === 'Enter' || e.key === 'g' || e.key === 'G' || e.key === '1') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    markAndAdvance('ok');
+                    return;
+                }
+                if (e.key === 'x' || e.key === 'X' || e.key === 'f' || e.key === 'F' || e.key === '2') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    markAndAdvance('bad');
+                    return;
+                }
+                if (e.key === 'u' || e.key === 'U') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    clearCurrentMark();
+                    return;
+                }
+                if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A' || e.key === 'Backspace') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    move(-1);
+                    return;
+                }
+                if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    move(1);
+                    return;
+                }
+            } else {
+                if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    move(1);
+                    return;
+                }
+                if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    move(-1);
+                    return;
+                }
+            }
+            if (e.key === '+' || e.key === '=') {
                 e.preventDefault();
                 gestures?.zoomIn();
             } else if (e.key === '-') {
@@ -192,32 +287,143 @@ export function createPortraitViewer({
         window.addEventListener('popstate', popHandler);
     }
 
+    function flashViewport(tone) {
+        if (!viewport) return;
+        viewport.classList.remove('is-flash-ok', 'is-flash-bad');
+        if (flashTimer !== null) clearTimeout(flashTimer);
+        if (!tone) return;
+        // Force CSS animation restart for repeated rapid taps
+        void viewport.offsetWidth;
+        viewport.classList.add(tone === 'bad' ? 'is-flash-bad' : 'is-flash-ok');
+        flashTimer = setTimeout(() => {
+            viewport?.classList.remove('is-flash-ok', 'is-flash-bad');
+            flashTimer = null;
+        }, 220);
+    }
+
+    function updateReviewChrome(entry, idx) {
+        if (!dialog) return;
+        dialog.dataset.review = reviewMode ? '1' : '0';
+        if (actionRow) actionRow.hidden = reviewMode;
+        if (reviewRow) reviewRow.hidden = !reviewMode;
+        if (reviewPillEl) reviewPillEl.hidden = !reviewMode;
+        if (reviewExportBtn) reviewExportBtn.hidden = !(reviewMode && onReviewExport);
+        if (!reviewMode) {
+            if (reviewNoticeEl) { reviewNoticeEl.hidden = true; reviewNoticeEl.textContent = ''; }
+            return;
+        }
+        const sum = getReviewSummary?.(entries) || null;
+        if (reviewPillEl) {
+            reviewPillEl.textContent = sum
+                ? `审核 · ✓ ${sum.okCount} · ✗ ${sum.badCount} · 剩 ${sum.remaining}`
+                : '审核模式';
+        }
+        const curMark = entry ? (getReviewMark?.(entry) || '') : '';
+        if (reviewClearBtn) reviewClearBtn.disabled = !curMark;
+        if (reviewPrevBtn) reviewPrevBtn.disabled = idx <= 0;
+        if (reviewSkipBtn) reviewSkipBtn.disabled = idx >= entries.length - 1;
+    }
+
+    function prefetchAhead(idx) {
+        if (typeof Image === 'undefined') return;
+        for (const offset of [1, 2]) {
+            const target = entries[idx + offset];
+            if (!target) continue;
+            const key = `${target.charId}/${target.skinId}`;
+            if (prefetchCache.has(key)) continue;
+            void resolveImageUrl(target.charId, target.skinId).then((url) => {
+                if (!url || !dialog || dialog.hidden) return;
+                const im = new Image();
+                im.decoding = 'async';
+                im.src = url;
+                prefetchCache.set(key, im);
+                if (prefetchCache.size > 8) {
+                    const firstKey = prefetchCache.keys().next().value;
+                    prefetchCache.delete(firstKey);
+                }
+            }).catch(() => {});
+        }
+    }
+
+    function markAndAdvance(status) {
+        const entry = entries[position];
+        if (!entry || !onReviewMark) return;
+        onReviewMark(entry, status, position);
+        flashViewport(status);
+        const label = `${entry.charName} · ${entry.skinLabel}`;
+        if (position < entries.length - 1) {
+            if (reviewNoticeEl) {
+                reviewNoticeEl.hidden = false;
+                reviewNoticeEl.textContent = status === 'bad'
+                    ? `已标 ✗：#${position + 1} ${label}`
+                    : `已标 ✓：#${position + 1} ${label}`;
+            }
+            move(1);
+        } else {
+            updateReviewChrome(entry, position);
+            renderCaption(entry, position);
+            if (reviewNoticeEl) {
+                reviewNoticeEl.hidden = false;
+                reviewNoticeEl.textContent = `已到达最后一张（#${position + 1} ${label}），可点上方「复制异常」导出日志！`;
+            }
+        }
+    }
+
+    function clearCurrentMark() {
+        const entry = entries[position];
+        if (!entry || !onReviewMark) return;
+        onReviewMark(entry, null, position);
+        updateReviewChrome(entry, position);
+        renderCaption(entry, position);
+        if (reviewNoticeEl) {
+            reviewNoticeEl.hidden = false;
+            reviewNoticeEl.textContent = `已清除 #${position + 1} ${entry.charName} · ${entry.skinLabel} 的标记`;
+        }
+    }
+
+    function renderCaption(entry, idx) {
+        const titlePrefix = entry.work ? `[${entry.work}] ` : '';
+        const dim = entry.width && entry.height ? `${entry.width}×${entry.height}` : '';
+        const sz = entry.bytes ? formatBytes(entry.bytes) : '';
+        const meta = [dim, sz, entry.isDefault ? '默认皮' : ''].filter(Boolean).join(' · ');
+        const mark = getReviewMark?.(entry) || '';
+        const titleLine = el('div', undefined, 'wbw-cp-viewer-title-line');
+        titleLine.append(el('strong', `${titlePrefix}${entry.charName} · ${entry.skinLabel}`));
+        if (reviewMode || mark) {
+            const badge = el('span', mark === 'ok' ? '✓ 正常' : (mark === 'bad' ? '✗ 异常' : '未审'), 'wbw-cp-viewer-mark-badge');
+            badge.dataset.status = mark || 'none';
+            titleLine.append(badge);
+        }
+        captionEl.replaceChildren(titleLine, meta ? el('small', meta) : '');
+        imgEl.alt = `${entry.charName} - ${entry.skinLabel}`;
+        counterEl.textContent = `${idx + 1} / ${entries.length}`;
+    }
+
     async function renderAt(idx) {
         const entry = entries[idx];
         if (!entry || !dialog) return;
         position = idx;
         const mySeq = ++loadSeq;
         gestures?.reset();
-        counterEl.textContent = `${idx + 1} / ${entries.length}`;
         prevBtn.disabled = idx <= 0;
         nextBtn.disabled = idx >= entries.length - 1;
-        const titlePrefix = entry.work ? `[${entry.work}] ` : '';
-        const dim = entry.width && entry.height ? `${entry.width}×${entry.height}` : '';
-        const sz = entry.bytes ? formatBytes(entry.bytes) : '';
-        const meta = [dim, sz, entry.isDefault ? '默认皮' : ''].filter(Boolean).join(' · ');
-        captionEl.replaceChildren(
-            el('strong', `${titlePrefix}${entry.charName} · ${entry.skinLabel}`),
-            meta ? el('small', meta) : '',
-        );
-        imgEl.alt = `${entry.charName} - ${entry.skinLabel}`;
-        imgEl.removeAttribute('src');
+        updateReviewChrome(entry, idx);
+        renderCaption(entry, idx);
         try {
             const url = await resolveImageUrl(entry.charId, entry.skinId);
             if (mySeq !== loadSeq || position !== idx) return;
-            if (url) imgEl.src = url;
+            if (url) {
+                if (imgEl.getAttribute('src') !== url) imgEl.src = url;
+            } else {
+                imgEl.removeAttribute('src');
+            }
         } catch {
-            if (mySeq === loadSeq) captionEl.append(el('small', '（图片读取失败）'));
+            if (mySeq === loadSeq) {
+                imgEl.removeAttribute('src');
+                captionEl.append(el('small', '（图片读取失败）'));
+            }
         }
+        prefetchAhead(idx);
     }
 
     function move(step) {
@@ -226,10 +432,12 @@ export function createPortraitViewer({
         void renderAt(nextIdx);
     }
 
-    function open(nextEntries, startIndex = 0) {
+    function open(nextEntries, startIndex = 0, { reviewMode: nextReviewMode = false } = {}) {
         if (!Array.isArray(nextEntries) || !nextEntries.length || typeof document === 'undefined') return;
         ensureDom();
         entries = nextEntries;
+        reviewMode = Boolean(nextReviewMode);
+        if (reviewNoticeEl) { reviewNoticeEl.hidden = true; reviewNoticeEl.textContent = ''; }
         const clamped = Math.max(0, Math.min(entries.length - 1, startIndex));
         if (dialog.parentElement !== document.body) document.body.appendChild(dialog);
         dialog.hidden = false;
@@ -244,17 +452,25 @@ export function createPortraitViewer({
 
     function close({ fromPopstate = false } = {}) {
         loadSeq += 1;
+        const wasOpen = Boolean(dialog && !dialog.hidden);
+        if (flashTimer !== null) {
+            clearTimeout(flashTimer);
+            flashTimer = null;
+        }
+        prefetchCache.clear();
         if (!dialog) return;
         if (typeof dialog.close === 'function' && dialog.open) {
             try { dialog.close(); } catch {}
         }
         dialog.removeAttribute('open');
         dialog.hidden = true;
+        reviewMode = false;
         entries = [];
         position = -1;
         gestures?.reset();
         imgEl?.removeAttribute('src');
         if (!fromPopstate) releaseHistoryGuard();
+        if (wasOpen) onClose?.();
     }
 
     function dispose() {

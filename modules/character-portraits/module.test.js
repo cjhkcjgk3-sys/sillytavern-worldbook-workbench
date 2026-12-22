@@ -26,6 +26,17 @@ import {
     parsePortraitFilename,
     stripCommonRootFolder,
 } from './core.js';
+import {
+    clearReviewState,
+    formatReviewReport,
+    getCharacterReviewSummary,
+    getReviewMark,
+    loadReviewState,
+    REVIEW_STORAGE_KEY,
+    saveReviewState,
+    setReviewMark,
+    summarizeReview,
+} from './review.js';
 import { parseZipEntries } from './zip-reader.js';
 
 // Minimal valid 1x1 PNG bytes (magic bytes + IHDR/IDAT/IEND)
@@ -547,4 +558,64 @@ test('立绘浏览筛选、方案A连续预览队列、跨模块批量制卡匹�
     assert.equal(changedCount, 2);
     ac2.abort();
     assert.equal(bridge.hasBatchTarget(), false);
+});
+
+test('portrait review mode：✓/✗ 标记持久化、覆盖/清除、进度汇总与精确 ID 日志导出', () => {
+    const entries = [
+        { charId: 'aoliege', skinId: 'aoliege', charName: '奥列格', skinLabel: '原皮', work: '碧蓝航线', width: 1024, height: 1280 },
+        { charId: 'aoliege', skinId: 'aoliege_2', charName: '奥列格', skinLabel: '换装', work: '碧蓝航线', width: 900, height: 1200 },
+        { charId: 'qiye', skinId: 'qiye', charName: '企业', skinLabel: '原皮', work: '碧蓝航线', width: 800, height: 1200 },
+    ];
+    const mem = new Map();
+    const fakeStore = {
+        getItem: (k) => mem.get(k) ?? null,
+        setItem: (k, v) => mem.set(k, String(v)),
+        removeItem: (k) => mem.delete(k),
+    };
+
+    let state = loadReviewState(fakeStore);
+    assert.equal(summarizeReview(state, entries).firstUnreviewedIndex, 0);
+
+    state = setReviewMark(state, entries[0], 'ok', 0, 1000);
+    state = setReviewMark(state, entries[1], 'bad', 1, 2000);
+    assert.equal(saveReviewState(fakeStore, state), true);
+    assert.ok(mem.has(REVIEW_STORAGE_KEY));
+
+    const reloaded = loadReviewState(fakeStore);
+    assert.equal(getReviewMark(reloaded, entries[0]), 'ok');
+    assert.equal(getReviewMark(reloaded, entries[1]), 'bad');
+    assert.equal(getReviewMark(reloaded, entries[2]), '');
+
+    const chSum = getCharacterReviewSummary(reloaded, {
+        id: 'aoliege',
+        skins: { aoliege: {}, aoliege_2: {} },
+    }, 'aoliege');
+    assert.deepEqual(chSum, { total: 2, okCount: 1, badCount: 1, effStatus: 'ok' });
+
+    const sum = summarizeReview(reloaded, entries);
+    assert.equal(sum.reviewed, 2);
+    assert.equal(sum.okCount, 1);
+    assert.equal(sum.badCount, 1);
+    assert.equal(sum.remaining, 1);
+    assert.equal(sum.firstUnreviewedIndex, 2);
+    assert.equal(sum.flaggedItems.length, 1);
+    assert.equal(sum.flaggedItems[0].index, 2);
+
+    // Filtered report keeps out-of-scope flagged items visible
+    const filteredReport = formatReviewReport(reloaded, [entries[2]], {
+        filterLabel: '仅企业',
+        generatedAt: new Date(2026, 11, 22, 18, 10),
+    });
+    assert.match(filteredReport, /仅企业/);
+    assert.match(filteredReport, /范围外另有 ✗ 异常（1 张）/);
+    assert.match(filteredReport, /#2 \| aoliege \| aoliege_2 \| \[碧蓝航线\] 奥列格 · 换装 \| 900×1200/);
+
+    // Overwrite and clear work cleanly
+    const updated = setReviewMark(reloaded, entries[1], 'ok', 1, 3000);
+    assert.equal(getReviewMark(updated, entries[1]), 'ok');
+    const cleared = setReviewMark(updated, entries[1], null, 1, 4000);
+    assert.equal(getReviewMark(cleared, entries[1]), '');
+
+    clearReviewState(fakeStore);
+    assert.equal(loadReviewState(fakeStore).updatedAt, 0);
 });
