@@ -1,0 +1,25 @@
+.wba .wba-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .65em;
+    align-items: center;
+    margin: .75em 0;
+}
+.wba .wba-controls > select,
+.wba .wba-controls > label:has(.text_pole) {
+    flex: 1 1 14em;
+    min-width: 0;
+}
+.wba .wba-controls .text_pole { max-width: 100%; box-sizing: border-box; }
+.wba .menu_button { width: auto; }
+.wba section.wba-row {
+    padding: .8em;
+    background: var(--wbw-surface);
+    border: 1px solid var(--wbw-border);
+    border-radius: .65em;
+    margin: .6em 0;
+    overflow-wrap: anywhere;
+}
+.wba .wba-row h3 { font-size: 1em; color: var(--wbw-accent); margin: 0 0 .35em; }
+.wba .wba-members { line-height: 1.65; font-variant-numeric: tabular-nums; }
+.wba [role=status] { color: var(--wbw-muted); }

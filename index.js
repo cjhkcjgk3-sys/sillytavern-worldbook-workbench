@@ -12,13 +12,14 @@ import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.13.2';
+const PLUGIN_VERSION = '0.14.0';
 // 0.9.5 UI：模块入口副标题，仅用于展示，不参与模块逻辑。
 const TAB_HINTS = {
     worldbook_editor: '聊天改书',
     role_card_batch: '名单与图库',
     worldbook_switch: '冷却 · 注入明细',
     worldbook_updater: '对照更新',
+    worldbook_audit: '只读查重',
     prose_review: '用词与收藏',
     local_rewrite: '选区改写',
     longform_reader: '目录与书签',
@@ -220,6 +221,16 @@ function createKernelInstance() {
         description: '母本与目标书左右对照配对、按名单更新、批量查重合并/删除与条目设置同步。',
         defaultEnabled: false,
         load: () => import('./modules/worldbook-updater/index.js'),
+    });
+
+    instance.registerModule({
+        id: 'worldbook_audit',
+        title: '世界书体检',
+        tabLabel: '世界书体检',
+        kind: 'active',
+        description: '只读检查重复标题、共用关键词与空正文，可按标题、关键词或 UID 筛选。',
+        defaultEnabled: false,
+        load: () => import('./modules/worldbook-audit/index.js'),
     });
 
     instance.registerModule({
