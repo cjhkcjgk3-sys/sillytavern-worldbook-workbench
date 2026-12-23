@@ -442,7 +442,7 @@ export async function mount(modCtx) {
 
     const shouldRegister = () => modCtx.isCurrent() && !!settings().enabled && !!settings().book;
     const tools = [
-        { name: TOOL_NAMES[0], displayName: '搜索世界书', description: '搜索用户指定的一本世界书。返回条目编号、标题、关键词和摘要；空查询列出前 30 条。修改前先搜索并读取。', parameters: { type: 'object', properties: { query: { type: 'string', description: '搜索词；多个词以空格分开' } }, required: ['query'] }, action: ({ query }) => app.list(query) },
+        { name: TOOL_NAMES[0], displayName: '搜索世界书', description: '搜索用户指定的一本世界书。最多返回 30 条，标题完全匹配优先，其次是关键词完全匹配。返回编号、标题、关键词和摘要，正文命中时展示首处上下文。空查询按原顺序列出。修改前先搜索并读取。', parameters: { type: 'object', properties: { query: { type: 'string', description: '搜索词；多个词以空格分开' } }, required: ['query'] }, action: ({ query }) => app.list(query) },
         { name: TOOL_NAMES[1], displayName: '读取世界书条目', description: '读取搜索结果中某个条目的完整正文。修改前必须读取。', parameters: { type: 'object', properties: { uid: { type: 'integer', description: '条目编号' } }, required: ['uid'] }, action: ({ uid }) => app.get(uid) },
         { name: TOOL_NAMES[2], displayName: '提交世界书修改', description: '用户要求修改或新建世界书内容时调用。修改前必须读取已有条目，并原样传入读取结果中的 revision 作为 base_revision。正文必须是完整替换后的正文。省略 uid 表示新建，此时必须提供 title 和 keys。是否立即写入由用户的插件设置决定。未经用户要求，不要主动修改。', parameters: { type: 'object', properties: { uid: { type: 'integer', description: '已有条目编号；新建时省略' }, base_revision: { type: 'string', description: '读取已有条目时返回的 revision，新建时省略' }, title: { type: 'string', description: '新建条目标题' }, keys: { type: 'array', items: { type: 'string' }, description: '新建条目的触发关键词' }, content: { type: 'string', description: '完整的新正文' }, reason: { type: 'string', description: '修改理由' } }, required: ['content', 'reason'] }, action: args => app.propose(args) },
     ];

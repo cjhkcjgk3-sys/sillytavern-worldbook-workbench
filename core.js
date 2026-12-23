@@ -1,3 +1,5 @@
+import { searchEntries } from './core/worldbook-search.js';
+
 const clone = value => structuredClone(value);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
@@ -47,12 +49,7 @@ export function makeWorkbench({ read, save, createEntry, loadState, saveState, s
         if (typeof query !== 'string' || query.length > 200) throw new Error('搜索词无效。');
         const book = await getBook(bookName());
         assertActive();
-        const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-        const matches = Object.values(book.entries).filter(e => {
-            const text = [e.comment, ...(e.key || []), e.content].join(' ').toLocaleLowerCase();
-            return terms.every(term => text.includes(term));
-        });
-        return { total: matches.length, entries: matches.slice(0, 30).map(e => ({ uid: e.uid, title: e.comment || '', keys: e.key || [], excerpt: String(e.content || '').slice(0, 180) })) };
+        return searchEntries(book.entries, query);
     }
     async function get(uid) {
         assertActive();
