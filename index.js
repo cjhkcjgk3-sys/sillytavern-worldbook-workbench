@@ -12,7 +12,7 @@ import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.15.0';
+const PLUGIN_VERSION = '0.16.0';
 // 0.9.5 UI：模块入口副标题，仅用于展示，不参与模块逻辑。
 const TAB_HINTS = {
     worldbook_editor: '聊天改书',
@@ -24,6 +24,7 @@ const TAB_HINTS = {
     local_rewrite: '选区改写',
     longform_reader: '目录与书签',
     content_replace: '回填预设 · 世界书',
+    plugin_repos: '仓库安装 · 自更新',
     __modules__: '启停 · 诊断',
 };
 const INTERCEPTOR = 'worldbookWorkbench_interceptGeneration';
@@ -329,6 +330,16 @@ function createKernelInstance() {
         description: '在楼层一键提取反引号代码块/正文/多段标签块，按引用编号、XML 标签和去噪文本重合度列候选，经预览确认后安全回填至世界书（含分片书）或 Chat Completion 预设，支持独立启停单条/批量模式与一键撤销。',
         defaultEnabled: false,
         load: () => import('./modules/content-replace/index.js'),
+    });
+
+    instance.registerModule({
+        id: 'plugin_repos',
+        title: '我的插件仓库',
+        tabLabel: '插件仓库',
+        kind: 'passive',
+        description: '预置你的 6 个个人插件仓库并支持自行增删书签，直接在酒馆内检查更新、一键拉取安装或更新（含工作台自我更新），精准识别缺 .git 与远端不匹配目录，绝不静默删旧目录。',
+        defaultEnabled: false,
+        load: () => import('./modules/plugin-repos/index.js'),
     });
 
     return instance;

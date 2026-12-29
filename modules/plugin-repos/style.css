@@ -1,0 +1,99 @@
+.wbw-pr-panel {
+    display: flex;
+    flex-direction: column;
+    gap: .6em;
+}
+.wbw-pr-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .45em;
+    align-items: center;
+}
+.wbw-pr-actions .menu_button {
+    width: auto;
+}
+.wbw-pr-list {
+    display: flex;
+    flex-direction: column;
+    gap: .5em;
+}
+.wbw-pr-card {
+    display: flex;
+    flex-direction: column;
+    gap: .32em;
+    padding: .6em .7em;
+    border-radius: 8px;
+    border: 1px solid var(--wbw-border, rgba(255, 255, 255, .14));
+    background: var(--wbw-surface, rgba(255, 255, 255, .04));
+    overflow-wrap: anywhere;
+}
+.wbw-pr-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .4em;
+}
+.wbw-pr-name {
+    font-weight: 600;
+    font-size: .95em;
+}
+.wbw-pr-badge {
+    display: inline-block;
+    padding: .15em .55em;
+    border-radius: 999px;
+    font-size: .78em;
+    border: 1px solid var(--wbw-border, rgba(255, 255, 255, .2));
+}
+.wbw-pr-badge[data-tone="ok"] {
+    background: rgba(34, 197, 94, .18);
+    border-color: rgba(34, 197, 94, .5);
+}
+.wbw-pr-badge[data-tone="warn"] {
+    background: rgba(245, 158, 11, .18);
+    border-color: rgba(245, 158, 11, .5);
+}
+.wbw-pr-badge[data-tone="info"] {
+    background: rgba(59, 130, 246, .16);
+    border-color: rgba(59, 130, 246, .42);
+}
+.wbw-pr-badge[data-tone="muted"] {
+    opacity: .75;
+}
+.wbw-pr-meta {
+    font-size: .82em;
+    color: var(--wbw-muted, #9aa4b2);
+    line-height: 1.45;
+}
+.wbw-pr-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .45em;
+    align-items: center;
+    padding-top: .4em;
+    border-top: 1px solid var(--wbw-border, rgba(255, 255, 255, .12));
+}
+.wbw-pr-form .text_pole {
+    flex: 1 1 11em;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+.wbw-pr-status {
+    font-size: .86em;
+    color: var(--wbw-accent, #7ab7ff);
+    min-height: 1.2em;
+    overflow-wrap: anywhere;
+}
+.wbw-pr-reload {
+    padding: .5em .7em;
+    border-radius: 8px;
+    background: rgba(34, 197, 94, .15);
+    border: 1px solid rgba(34, 197, 94, .45);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5em;
+    font-size: .88em;
+}
