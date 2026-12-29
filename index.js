@@ -12,7 +12,7 @@ import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.14.0';
+const PLUGIN_VERSION = '0.15.0';
 // 0.9.5 UI：模块入口副标题，仅用于展示，不参与模块逻辑。
 const TAB_HINTS = {
     worldbook_editor: '聊天改书',
@@ -23,6 +23,7 @@ const TAB_HINTS = {
     prose_review: '用词与收藏',
     local_rewrite: '选区改写',
     longform_reader: '目录与书签',
+    content_replace: '回填预设 · 世界书',
     __modules__: '启停 · 诊断',
 };
 const INTERCEPTOR = 'worldbookWorkbench_interceptGeneration';
@@ -318,6 +319,16 @@ function createKernelInstance() {
         description: '跨预设独立非正文折叠（纯显示层不改原文）、楼内目录、跨备选书签与阅读进度记忆，以及可取消的跨楼多维用词统计。',
         defaultEnabled: false,
         load: () => import('./modules/longform-reader/index.js'),
+    });
+
+    instance.registerModule({
+        id: 'content_replace',
+        title: '聊天内容替换进设定',
+        tabLabel: '替换设定',
+        kind: 'passive',
+        description: '在楼层一键提取反引号代码块/正文/多段标签块，按引用编号、XML 标签和去噪文本重合度列候选，经预览确认后安全回填至世界书（含分片书）或 Chat Completion 预设，支持独立启停单条/批量模式与一键撤销。',
+        defaultEnabled: false,
+        load: () => import('./modules/content-replace/index.js'),
     });
 
     return instance;
