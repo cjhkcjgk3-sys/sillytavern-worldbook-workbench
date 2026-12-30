@@ -50,7 +50,7 @@ export function bindFeedback({ root, diagnostics, version, getTab, openManager, 
         status.textContent = '正在生成本机诊断报告…';
         try {
             await sendFeedback(payload(), getHeaders(), request.signal);
-            status.textContent = '报告已交给 App，请在分享窗口选择去向。';
+            status.textContent = '报告已交给 App。若没有分享窗口，请查看下载文件。';
         } catch {
             status.textContent = '未确认分享，请检查本机服务。也可下载诊断文件。';
             diagnostics.recordError('kernel', 'request', '未确认诊断分享');

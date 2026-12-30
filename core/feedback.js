@@ -16,18 +16,18 @@ function safeEvent(entry) {
     const kind = slow ? 'slow' : level === 'error' || level === 'warn' ? 'error' : type === 'timing' ? 'timing' : 'action';
     const value = type === 'tab_view' ? 'tab' : type === 'load_slow' ? 'enable'
         : ['action', 'timing', 'slow_op'].includes(type) ? entry.detail : type;
-    const action = ACTIONS.has(value) ? value : 'runtime';
+    const category = typeof value === 'string' && /^(tool|event):/.test(value) ? value.split(':', 1)[0] : value;
+    const action = ACTIONS.has(category) ? category : 'runtime';
     return { kind, action, ms, at: entry.at, code };
 }
 
 export function buildFeedback(summary, version) {
-    const recent = summary.recentEvents || [];
-    // Warnings are present in both buffers. Keep older persisted failures after a reload.
-    const seen = new Set(recent.map(item => JSON.stringify(safeEvent(item))));
-    const older = (summary.recentIssues || []).map(safeEvent).filter(e => e && !seen.has(JSON.stringify(e)));
-    const events = [...recent.map(safeEvent).filter(Boolean), ...older]
-        .sort((a, b) => b.at - a.at).slice(0, 80);
-    return { version: /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version) ? String(version) : '0.0.0', events };
+    // Keep issues even after many successful actions; a warning belongs to both buffers.
+    const issues = (summary.recentIssues || []).map(safeEvent).filter(Boolean).slice(0, 30);
+    const seen = new Set(issues.map(item => JSON.stringify(item)));
+    const recent = (summary.recentEvents || []).map(safeEvent).filter(e => e && !seen.has(JSON.stringify(e)));
+    const events = [...issues, ...recent.slice(0, 80 - issues.length)].sort((a, b) => b.at - a.at);
+    return { version: typeof version === 'string' && /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(version) ? version : '0.0.0', events };
 }
 
 export async function sendFeedback(payload, headers, signal) {
@@ -36,7 +36,7 @@ export async function sendFeedback(payload, headers, signal) {
     });
     if (!response.ok) throw new Error('工作台诊断提交失败');
     const { id, report } = await response.json();
-    if (!id || !report || typeof report !== 'object') throw new Error('反馈报告缺失');
+    if (!/^MT-[a-f0-9-]{36}$/.test(id) || report?.id !== id) throw new Error('反馈报告缺失');
     window.dispatchEvent(new CustomEvent('mytavern:share', { detail: { id, report } }));
 }
 
