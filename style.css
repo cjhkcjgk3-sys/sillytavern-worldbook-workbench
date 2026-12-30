@@ -38,7 +38,7 @@
     display: flex;
     flex-direction: column;
     min-width: min(280px, calc(100dvw - 16px));
-    min-height: min(260px, calc(100dvh - 16px));
+    min-height: min(260px, calc(var(--wbw-vvh, 100dvh) - 16px));
     max-width: calc(100dvw - 16px);
     max-height: calc(var(--wbw-vvh, 100dvh) - 12px);
     width: min(640px, calc(100dvw - 20px));
@@ -789,4 +789,37 @@ dialog.popup.wbw-dialog .popup-body {
 }
 #chat .wbw-floor-drawer[hidden] {
     display: none !important;
+}
+/* Keep the original menu on desktop. Touch devices get a one-tap shortcut. */
+#leftSendForm #wbw-quick-open,
+#worldbook-workbench .wbw-actions > [hidden] {
+    display: none;
+}
+@media (max-width: 900px), (pointer: coarse) {
+    #leftSendForm #wbw-quick-open {
+        appearance: none;
+        display: grid;
+        place-items: center;
+        flex: 0 0 var(--bottomFormBlockSize, 38px);
+        width: var(--bottomFormBlockSize, 38px);
+        height: var(--bottomFormBlockSize, 38px);
+        font: inherit;
+        border: 0;
+        padding: 0;
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+        opacity: 0.85;
+        touch-action: manipulation;
+    }
+}
+#worldbook-workbench .wbw-feedback {
+    min-height: 38px;
+    width: auto;
+    margin: 0;
+    padding: 0.25rem 0.55rem;
+}
+@media (max-width: 380px) {
+    #worldbook-workbench .wbw-title { font-size: 0.9rem; }
+    .popup.wbw-dialog[data-wbw-short="true"] #worldbook-workbench .wbw-title { display: none; }
 }

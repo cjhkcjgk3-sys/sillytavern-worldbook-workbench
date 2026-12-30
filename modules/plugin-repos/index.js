@@ -36,6 +36,7 @@ export async function mount(modCtx) {
     });
 
     let panel = null;
+    let content, addBtn, pendingDiscovery;
     let statusText = '';
     let busy = false;
     let needsReload = false;
@@ -204,7 +205,8 @@ export async function mount(modCtx) {
 
     function render() {
         if (!panel) return;
-        panel.replaceChildren();
+        content.replaceChildren();
+        if (addBtn) addBtn.disabled = busy;
 
         const topBar = el('div', 'wbw-pr-actions');
         const checkBtn = el('button', 'menu_button', busy ? '处理中…' : '检查远端更新');
@@ -230,7 +232,7 @@ export async function mount(modCtx) {
             render();
         });
         topBar.append(checkBtn, updateAllBtn, restoreBtn);
-        panel.append(topBar);
+        content.append(topBar);
 
         if (needsReload) {
             const reloadBox = el('div', 'wbw-pr-reload');
@@ -239,12 +241,12 @@ export async function mount(modCtx) {
             reloadBtn.type = 'button';
             reloadBtn.addEventListener('click', () => globalThis.location?.reload?.());
             reloadBox.append(reloadBtn);
-            panel.append(reloadBox);
+            content.append(reloadBox);
         }
 
         const stNode = el('div', 'wbw-pr-status', statusText);
         stNode.dataset.prStatus = '';
-        panel.append(stNode);
+        content.append(stNode);
 
         const list = el('div', 'wbw-pr-list');
         for (const repo of cfg.repos) {
@@ -298,8 +300,11 @@ export async function mount(modCtx) {
             card.append(btns);
             list.append(card);
         }
-        panel.append(list);
+        content.append(list);
 
+    }
+
+    function mountForm() {
         const form = el('div', 'wbw-pr-form');
         const nameInput = el('input', 'text_pole');
         nameInput.type = 'text';
@@ -310,7 +315,7 @@ export async function mount(modCtx) {
         const branchInput = el('input', 'text_pole');
         branchInput.type = 'text';
         branchInput.placeholder = '分支（可选）';
-        const addBtn = el('button', 'menu_button', '添加仓库');
+        addBtn = el('button', 'menu_button', '添加仓库');
         addBtn.type = 'button';
         addBtn.disabled = busy;
         addBtn.addEventListener('click', () => {
@@ -333,6 +338,7 @@ export async function mount(modCtx) {
             });
             saveCfg();
             setStatus(`已保存仓库书签「${nameInput.value.trim() || norm.folderName}」。`);
+            nameInput.value = urlInput.value = branchInput.value = '';
             render();
         });
         form.append(nameInput, urlInput, branchInput, addBtn);
@@ -344,18 +350,32 @@ export async function mount(modCtx) {
     if (hasDom) {
         panel = el('div', 'wbw-pr-panel');
         panel.dataset.modulePanel = modCtx.id;
+        content = el('div', 'wbw-pr-panel');
+        panel.append(content);
+        mountForm();
         render();
         modCtx.mountPanel(panel);
-        void refreshDiscovery().then(render).catch(() => {});
     }
 
     return {
         element: panel,
         onPopupOpen: () => {
-            void refreshDiscovery().then(render).catch(() => {});
+            if (busy || pendingDiscovery) return pendingDiscovery;
+            busy = true;
+            render();
+            pendingDiscovery = refreshDiscovery().catch(error => {
+                setStatus('扩展清单读取失败，可点“检查远端更新”重试。');
+                throw error;
+            }).finally(() => {
+                pendingDiscovery = undefined;
+                busy = false;
+                if (panel) render();
+            });
+            return pendingDiscovery;
         },
         unmount() {
             panel?.remove();
+            panel = null;
         },
     };
 }

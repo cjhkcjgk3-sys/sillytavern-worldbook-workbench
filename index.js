@@ -2,6 +2,7 @@ import { chat_completion_sources, createGenerationParameters, getChatCompletionM
 import { ToolManager } from '/scripts/tool-calling.js';
 import { createWorldInfoEntry } from '/scripts/world-info.js'; // SillyTavern 1.19.0 host API
 import { createDiagnostics } from './core/diagnostics.js';
+import { bindFeedback } from './core/feedback-ui.js';
 import { createEventBindings } from './core/event-bindings.js';
 import { createFloorBarService } from './core/floor-bar.js';
 import { createWorkbenchKernel } from './core/kernel.js';
@@ -12,7 +13,7 @@ import { createWorldbookService } from './core/worldbook-service.js';
 import { runWorkTurn } from './work-turn.js';
 
 const ID = 'worldbook_workbench';
-const PLUGIN_VERSION = '0.16.0';
+const PLUGIN_VERSION = '0.17.0';
 // 0.9.5 UI：模块入口副标题，仅用于展示，不参与模块逻辑。
 const TAB_HINTS = {
     worldbook_editor: '聊天改书',
@@ -33,6 +34,10 @@ const MODULES_TAB_ID = '__modules__';
 let root;
 let hostStage;
 let menuEntry;
+let quickEntry;
+let feedback;
+let layoutDirty = true;
+let returnTab;
 let openPopup;
 let kernel;
 let diagnostics;
@@ -59,6 +64,19 @@ function el(tag, text, className) {
     return node;
 }
 
+async function trackRequest(action, request) {
+    const log = diagnostics;
+    const elapsed = log?.startTimer();
+    try {
+        return await request();
+    } catch (error) {
+        log?.recordError('kernel', action, '世界书请求失败');
+        throw error;
+    } finally {
+        log?.recordTiming('kernel', action, elapsed(), { trace: true });
+    }
+}
+
 async function readBook(name) {
     const response = await fetch('/api/worldinfo/get', {
         method: 'POST',
@@ -71,7 +89,7 @@ async function readBook(name) {
 }
 
 async function saveBook(name, book) {
-    await ctx().saveWorldInfo(name, book, true);
+    return await trackRequest('save', () => ctx().saveWorldInfo(name, book, true));
 }
 
 async function fetchChatCompletions(generate_data, signal) {
@@ -96,7 +114,7 @@ async function fetchChatCompletions(generate_data, signal) {
 function createKernelInstance() {
     const c = ctx();
     const worldbook = createWorldbookService({
-        read: readBook,
+        read: name => trackRequest('read', () => readBook(name)),
         save: saveBook,
         createEntry: createWorldInfoEntry,
         getNames: () => ctx().getWorldInfoNames(),
@@ -147,7 +165,6 @@ function createKernelInstance() {
                 const modState = kernel?.getModuleStates?.().find(s => s.id === id);
                 if (modState?.kind === 'passive') {
                     // Passive modules render inside their collapsible drawer in 模块管理.
-                    renderKernelUI();
                     return;
                 }
                 const slots = root?.querySelector('[data-module-slots]');
@@ -181,7 +198,10 @@ function createKernelInstance() {
         },
         getSettings: settings,
         saveSettings: () => ctx().saveSettingsDebounced(),
-        onStateChange: () => renderKernelUI(),
+        onStateChange: () => {
+            layoutDirty = true;
+            if (openPopup) renderKernelUI();
+        },
         diagnostics,
     });
 
@@ -359,21 +379,52 @@ function resolveActiveTab(states) {
     return activeTabIds[0] ?? MODULES_TAB_ID;
 }
 
-function switchTab(nextTab) {
-    const bodyNode = root?.querySelector('[data-workbench-body]');
-    if (bodyNode && activeTab) {
-        tabScrollPositions.set(activeTab, bodyNode.scrollTop);
+function refreshPanel(id, instance) {
+    if (!instance?.onPopupOpen) return;
+    const log = diagnostics;
+    const elapsed = log?.startTimer();
+    const failed = () => log?.recordError(id, 'render', '模块刷新失败');
+    try {
+        Promise.resolve(instance.onPopupOpen()).catch(failed).finally(() => {
+            log?.recordTiming(id, 'render', elapsed(), { trace: true });
+        });
+    } catch { failed(); }
+}
+
+function refreshVisible(tab) {
+    if (!openPopup) return;
+    for (const { id, instance } of kernel.getActiveInstances()) {
+        if (id === tab || (tab === MODULES_TAB_ID && openPassiveDrawers.has(id))) {
+            refreshPanel(id, instance);
+        }
     }
+}
+
+function switchTab(nextTab, refresh = true) {
+    const previous = resolveActiveTab(kernel.getModuleStates());
+    if (previous === nextTab) return;
+    const body = root.querySelector('[data-workbench-body]');
+    tabScrollPositions.set(previous, body.scrollTop);
+    returnTab = nextTab === MODULES_TAB_ID ? previous : null;
     activeTab = nextTab;
     diagnostics?.recordTabView(nextTab);
     renderKernelUI();
-    if (bodyNode) {
-        bodyNode.scrollTop = tabScrollPositions.get(nextTab) ?? 0;
-    }
-    if (openPopup && nextTab !== MODULES_TAB_ID) {
-        const matched = kernel?.getActiveInstances().find(item => item.id === nextTab);
-        try { matched?.instance?.onPopupOpen?.(); } catch (err) { console.error('[工作台]', err); }
-    }
+    body.scrollTop = tabScrollPositions.get(nextTab) ?? 0;
+    if (refresh) refreshVisible(nextTab);
+}
+
+function handleBack(event) {
+    if (event.target !== openPopup?.dlg) return;
+    const active = document.activeElement;
+    if (root.contains(active) && active.matches('input:not([type="checkbox"]):not([type="radio"]), textarea, [contenteditable=true]')) {
+        active.blur();
+    } else if (feedback?.back()) {
+        // The feedback panel restored the previous workspace.
+    } else if (returnTab && activeTab === MODULES_TAB_ID && kernel.getActiveInstances().some(i => i.id === returnTab)) {
+        switchTab(returnTab);
+    } else return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
 }
 
 function renderDiagnosticsUI() {
@@ -484,7 +535,7 @@ function renderKernelUI() {
     }
 
     const summary = root.querySelector('[data-module-summary]');
-    if (summary) {
+    if (summary && layoutDirty) {
         summary.textContent = `${activeStates.length}/${states.length}`;
         summary.title = `已启用 ${activeTabStates.length} 个主动工具、${passiveActiveCount} 个被动增强`;
     }
@@ -497,7 +548,17 @@ function renderKernelUI() {
     }
 
     const tabsNode = root.querySelector('[data-workbench-tabs]');
-    if (tabsNode) {
+    if (tabsNode && !layoutDirty) {
+        for (const btn of tabsNode.children) {
+            const selected = btn.dataset.tabId === currentTab;
+            if (btn.dataset.active === String(selected)) continue;
+            btn.dataset.active = String(selected);
+            btn.setAttribute('aria-selected', String(selected));
+            if (selected && openPopup?.dlg?.dataset.wbwShort === 'true') {
+                btn.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+            }
+        }
+    } else if (tabsNode) {
         tabsNode.replaceChildren();
         const tabs = [
             ...activeTabStates.map(s => ({ id: s.id, label: s.tabLabel || s.title })),
@@ -573,9 +634,11 @@ function renderKernelUI() {
                     body.append(inst.element);
                     drawer.append(sum, body);
                     drawer.addEventListener('toggle', () => {
+                        if (!drawer.isConnected) return;
                         if (drawer.open) {
+                            if (openPassiveDrawers.has(mod.id)) return;
                             openPassiveDrawers.add(mod.id);
-                            try { inst.onPopupOpen?.(); } catch (err) { console.error('[工作台]', err); }
+                            if (openPopup && !managerSection.hidden) refreshPanel(mod.id, inst);
                         } else {
                             openPassiveDrawers.delete(mod.id);
                         }
@@ -596,7 +659,10 @@ function renderKernelUI() {
     };
 
     const listNode = root.querySelector('[data-module-list]');
-    if (listNode) {
+    if (listNode && layoutDirty) {
+        for (const id of openPassiveDrawers) {
+            if (!activeInstanceMap.has(id)) openPassiveDrawers.delete(id);
+        }
         // Detach live passive module elements before clearing so their listeners/state survive.
         for (const s of states) {
             if (s.kind !== 'passive') continue;
@@ -631,39 +697,49 @@ function renderKernelUI() {
             const elNode = item.instance.element;
             if (elNode.parentElement !== slotsNode) {
                 slotsNode.append(elNode);
-                if (openPopup) {
-                    try { item.instance.onPopupOpen?.(); } catch (err) { console.error('[工作台]', err); }
-                }
             }
             elNode.hidden = currentTab !== item.id;
         }
     }
 
-    renderDiagnosticsUI();
+    layoutDirty = false;
+    if (currentTab === MODULES_TAB_ID) renderDiagnosticsUI();
 }
 
 async function showWorkbench() {
     if (!root || openPopup || !kernel) return;
-    document.querySelector('#options_button')?.click();
+    const elapsed = diagnostics?.startTimer();
     const { Popup, POPUP_TYPE } = ctx();
     const popup = openPopup = new Popup(root, POPUP_TYPE.TEXT, '', { okButton: '完成', allowVerticalScrolling: false });
     const resizeHandle = attachPopupResize(popup.dlg, {
         initialSize: savedPopupSize,
         onSizeChange: size => { savedPopupSize = size; },
     });
-    renderKernelUI();
-    for (const { instance } of kernel.getActiveInstances()) {
-        try { instance.onPopupOpen?.(); } catch (err) { console.error('[工作台]', err); }
-    }
-    try { await popup.show(); }
-    finally {
+    const body = root.querySelector('[data-workbench-body]');
+    popup.dlg.addEventListener('cancel', handleBack, true);
+    const rememberScroll = () => {
+        if (kernel) tabScrollPositions.set(resolveActiveTab(kernel.getModuleStates()), body.scrollTop);
+    };
+    try {
+        renderKernelUI();
+        const tab = resolveActiveTab(kernel.getModuleStates());
+        const done = popup.show();
+        body.scrollTop = tabScrollPositions.get(tab) ?? 0;
+        body.addEventListener('scroll', rememberScroll, { passive: true });
+        refreshVisible(tab);
+        diagnostics?.recordTiming(tab, 'open', elapsed(), { trace: true });
+        await done;
+    } finally {
+        body.removeEventListener('scroll', rememberScroll);
+        popup.dlg.removeEventListener('cancel', handleBack, true);
         resizeHandle?.destroy();
         if (openPopup === popup) openPopup = undefined;
         if (hostStage && root && root.parentElement !== hostStage) {
             hostStage.appendChild(root);
         }
-        for (const { instance } of kernel.getActiveInstances()) {
-            try { instance.onPopupClose?.(); } catch {}
+        for (const { id, instance } of kernel?.getActiveInstances() ?? []) {
+            try { instance.onPopupClose?.(); }
+            catch { diagnostics?.recordError(id, 'render', '模块关闭失败'); }
         }
     }
 }
@@ -679,6 +755,7 @@ function mount() {
     menuEntry.append(el('i', undefined, 'fa-lg fa-solid fa-book'), el('span', '酒馆工作台'));
     menuEntry.addEventListener('click', event => {
         event.stopPropagation();
+        document.querySelector('#options_button')?.click();
         void showWorkbench();
     });
     menuEntry.addEventListener('keydown', event => {
@@ -688,6 +765,17 @@ function mount() {
         }
     });
     menu.prepend(menuEntry);
+    const leftSendForm = document.querySelector('#leftSendForm');
+    if (leftSendForm) {
+        quickEntry = el('button');
+        quickEntry.type = 'button';
+        quickEntry.id = 'wbw-quick-open';
+        quickEntry.setAttribute('aria-label', '打开酒馆工作台');
+        quickEntry.title = '打开酒馆工作台';
+        quickEntry.append(el('span', undefined, 'fa-solid fa-book'));
+        quickEntry.addEventListener('click', () => { void showWorkbench(); });
+        leftSendForm.append(quickEntry);
+    }
 
     hostStage = el('div');
     hostStage.id = 'wbw-host-stage';
@@ -700,6 +788,7 @@ function mount() {
             <div class="wbw-title-row">
                 <h3 class="wbw-title">酒馆工作台</h3>
                 <div class="wbw-header-actions">
+                    <button type="button" class="menu_button wbw-feedback" data-feedback-open>反馈</button>
                     <button type="button" class="wbw-tab wbw-manage-head" role="tab" data-tab-id="__modules__" data-manage-head>
                         <b class="wbw-tab-label">模块管理</b>
                         <span class="wbw-badge" data-tone="info" data-module-summary></span>
@@ -712,14 +801,19 @@ function mount() {
         <div class="wbw-tabs" role="tablist" aria-label="功能模块切换" data-workbench-tabs></div>
         <div class="wbw-body" data-workbench-body>
             <section class="wbw-module-manager" data-module-manager hidden>
-                <div data-module-list class="wbw-module-list"></div>
                 <details class="wbw-card wbw-diag-panel" data-diagnostics-panel>
                     <summary class="wbw-diag-summary">
                         <span>运行诊断与使用统计</span>
                         <span class="wbw-badge" data-tone="ok" data-diagnostics-badge>✓ 正常</span>
                     </summary>
                     <div class="wbw-diag-body" data-diagnostics-body>
-                        <small class="wbw-muted-text">仅保存在本机浏览器，只记录模块启停、耗时与脱敏异常，不记录聊天、世界书、角色卡正文或密钥。</small>
+                        <small class="wbw-muted-text">日志默认留在本机。反馈只含工作台版本、模块编号、操作与错误类别、耗时和时间。不会发送聊天内容、地址或异常原文。</small>
+                        <div class="wbw-actions">
+                            <button type="button" class="menu_button" data-feedback-send>分享诊断</button>
+                            <button type="button" class="menu_button" data-feedback-file>下载诊断</button>
+                            <button type="button" class="menu_button" data-maintenance hidden>维护中心</button>
+                        </div>
+                        <div class="wbw-status" data-feedback-status role="status"></div>
                         <div class="wbw-diag-list" data-diagnostics-modules></div>
                         <div class="wbw-diag-issues-wrap">
                             <strong class="wbw-diag-subtitle">最近异常与慢操作</strong>
@@ -733,6 +827,7 @@ function mount() {
                         <pre class="wbw-content" data-diagnostics-preview hidden></pre>
                     </div>
                 </details>
+                <div data-module-list class="wbw-module-list"></div>
             </section>
             <div data-module-slots class="wbw-module-slots"></div>
         </div>
@@ -745,6 +840,12 @@ function mount() {
         const okBtn = openPopup?.dlg?.querySelector('.popup-button-ok');
         if (okBtn) okBtn.click();
         else openPopup?.completeAffirmative?.();
+    });
+    feedback = bindFeedback({
+        root, diagnostics, version: PLUGIN_VERSION,
+        getTab: () => resolveActiveTab(kernel.getModuleStates()),
+        openManager: () => switchTab(MODULES_TAB_ID, false),
+        switchTab, getHeaders: () => ctx().getRequestHeaders(),
     });
     const diagStatus = root.querySelector('[data-diagnostics-status]');
     const diagPreview = root.querySelector('[data-diagnostics-preview]');
@@ -817,6 +918,12 @@ export async function disable() {
     kernel = undefined;
     diagnostics = undefined;
     activeTab = null;
+    layoutDirty = true;
+    returnTab = null;
+    quickEntry?.remove();
+    quickEntry = undefined;
+    feedback?.destroy();
+    feedback = undefined;
     openPassiveDrawers.clear();
     tabScrollPositions.clear();
     if (globalThis[INTERCEPTOR]) delete globalThis[INTERCEPTOR];

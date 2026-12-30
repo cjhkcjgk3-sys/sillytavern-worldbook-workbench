@@ -103,7 +103,8 @@ export async function mount(modCtx) {
         pendingMessage = undefined;
         stopWork();
         renderWorkMode();
-        if (panel && panel.isConnected) void populateEntries();
+        entryLoad = undefined;
+        if (panel?.closest('dialog[open]') && !panel.hidden) void populateEntries();
     }
 
     const app = makeWorkbench({
@@ -302,14 +303,24 @@ export async function mount(modCtx) {
         }
     }
 
+    let previousBooks;
     function populateBooks() {
         if (!panel || !modCtx.isCurrent()) return;
         const select = panel.querySelector('[data-book]');
-        select.replaceChildren(new Option('请选择世界书', ''));
         const names = modCtx.worldbook.getNames();
-        for (const name of names) select.add(new Option(name, name));
-        if (settings().book && !names.includes(settings().book)) select.add(new Option(`${settings().book}（未找到）`, settings().book));
-        select.value = settings().book || '';
+        const selected = settings().book || '';
+        if (previousBooks?.selected === selected && previousBooks.names.length === names.length
+            && names.every((name, i) => name === previousBooks.names[i])) {
+            select.value = selected;
+            return;
+        }
+        const fragment = document.createDocumentFragment();
+        fragment.append(new Option('请选择世界书', ''));
+        for (const name of names) fragment.append(new Option(name, name));
+        if (selected && !names.includes(selected)) fragment.append(new Option(`${selected}（未找到）`, selected));
+        select.replaceChildren(fragment);
+        select.value = selected;
+        previousBooks = { names: [...names], selected };
     }
 
     async function populateEntries() {
@@ -340,13 +351,15 @@ export async function mount(modCtx) {
             });
             const titleCounts = new Map();
             for (const { title } of choices) titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+            const fragment = document.createDocumentFragment();
             for (const { uid, title, keys } of choices) {
                 const keywords = Array.isArray(keys) && keys.length ? keys.join('、') + ' · ' : '';
                 const detail = titleCounts.get(title) > 1 ? `（${keywords}编号 ${uid}）` : '';
                 const option = new Option(title + detail, String(uid));
                 option.dataset.title = title;
-                select.add(option);
+                fragment.append(option);
             }
+            select.append(fragment);
             select.disabled = false;
             if (target && !choices.some(item => item.uid === target.uid && item.title === target.title)) {
                 const stale = new Option(`${target.title}（请选择新目标）`, 'stale', false, true);

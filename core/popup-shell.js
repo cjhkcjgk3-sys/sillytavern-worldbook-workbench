@@ -162,18 +162,27 @@ export function attachPopupResize(dlg, { initialSize = null, onSizeChange } = {}
             ? target
             : null;
         if (!input) return;
-        const { height } = readViewport();
-        if (height > 540) return;
+
         const body = dlg.querySelector('#worldbook-workbench .wbw-body');
         if (!body || !body.contains(input)) return;
         const br = body.getBoundingClientRect();
         const ir = input.getBoundingClientRect();
-        if (ir.top < br.top + 4 || ir.top > br.top + Math.min(48, br.height * 0.28)) {
+        if (ir.top < br.top || ir.height > br.height) {
             body.scrollTop += ir.top - br.top - 6;
+        } else if (ir.bottom > br.bottom) {
+            body.scrollTop += ir.bottom - br.bottom + 6;
         }
     };
 
+    let resizeFrame;
     const onViewportResize = () => {
+        if (resizeFrame !== undefined) return;
+        if (!globalThis.requestAnimationFrame) return applyViewport();
+        resizeFrame = requestAnimationFrame(applyViewport);
+    };
+
+    const applyViewport = () => {
+        resizeFrame = undefined;
         syncViewportState();
         if (preferredSize) {
             // Re-clamp against current viewport without overwriting preferredSize on transient IME shrink
@@ -208,6 +217,7 @@ export function attachPopupResize(dlg, { initialSize = null, onSizeChange } = {}
         getPreferredSize: () => (preferredSize ? { ...preferredSize } : null),
         destroy() {
             drag = null;
+            if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
             if (focusTimer !== null) {
                 globalThis.clearTimeout(focusTimer);
                 focusTimer = null;

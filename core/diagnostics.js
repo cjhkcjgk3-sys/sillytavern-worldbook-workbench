@@ -176,7 +176,7 @@ export function createDiagnostics({
         persist();
     }
 
-    function recordTiming(moduleId, hookName, durationMs) {
+    function recordTiming(moduleId, hookName, durationMs, { trace = false } = {}) {
         if (!Number.isFinite(durationMs) || durationMs < 0) return;
         const [key, mod] = ensureModule(moduleId);
         const ms = Math.round(durationMs * 10) / 10;
@@ -195,6 +195,11 @@ export function createDiagnostics({
             });
             persist();
             return;
+        }
+
+        if (trace) {
+            pushEvent({ at: now(), level: 'info', moduleId: key, type: 'timing',
+                detail: sanitizeDiagnosticText(hookName, 64), durationMs: ms });
         }
 
         if (mod.maxHookMs - prevMax >= 5 || (prevMax === 0 && ms >= 1)) {
