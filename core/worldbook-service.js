@@ -24,3 +24,22 @@ export function createWorldbookService({ read, save, createEntry, getNames }) {
         withBookLock,
     };
 }
+
+// Compare only the names. Never cache book contents or reuse an edited book.
+const lastOptions = new WeakMap();
+export function syncBookChoices(select, names, preferred, { keepMissing = false } = {}) {
+    const previous = lastOptions.get(select);
+    const missing = preferred && !names.includes(preferred) ? preferred : '';
+    const extra = keepMissing ? missing : '';
+    if (previous?.extra !== extra || previous.names.length !== names.length
+        || names.some((name, index) => name !== previous.names[index])) {
+        const fragment = document.createDocumentFragment();
+        fragment.append(new Option('请选择世界书', ''));
+        for (const name of names) fragment.append(new Option(name, name));
+        if (extra) fragment.append(new Option(`${extra}（未找到）`, extra));
+        select.replaceChildren(fragment);
+        lastOptions.set(select, { names: [...names], extra });
+    }
+    const next = missing && !keepMissing ? '' : preferred;
+    if (select.value !== next) select.value = next;
+}

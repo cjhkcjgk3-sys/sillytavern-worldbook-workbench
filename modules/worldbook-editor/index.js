@@ -1,3 +1,4 @@
+import { syncBookChoices } from '../../core/worldbook-service.js';
 import { makeWorkbench } from '../../core.js';
 
 const STORAGE_KEY = 'worldbook_workbench_v1';
@@ -303,24 +304,9 @@ export async function mount(modCtx) {
         }
     }
 
-    let previousBooks;
     function populateBooks() {
         if (!panel || !modCtx.isCurrent()) return;
-        const select = panel.querySelector('[data-book]');
-        const names = modCtx.worldbook.getNames();
-        const selected = settings().book || '';
-        if (previousBooks?.selected === selected && previousBooks.names.length === names.length
-            && names.every((name, i) => name === previousBooks.names[i])) {
-            select.value = selected;
-            return;
-        }
-        const fragment = document.createDocumentFragment();
-        fragment.append(new Option('请选择世界书', ''));
-        for (const name of names) fragment.append(new Option(name, name));
-        if (selected && !names.includes(selected)) fragment.append(new Option(`${selected}（未找到）`, selected));
-        select.replaceChildren(fragment);
-        select.value = selected;
-        previousBooks = { names: [...names], selected };
+        syncBookChoices(panel.querySelector('[data-book]'), modCtx.worldbook.getNames(), settings().book || '', { keepMissing: true });
     }
 
     async function populateEntries() {

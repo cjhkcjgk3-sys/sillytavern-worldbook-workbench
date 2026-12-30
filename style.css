@@ -9,7 +9,7 @@
     --wbw-surface: color-mix(in srgb, var(--SmartThemeBodyColor, #ddd) 4%, transparent);
     --wbw-surface-strong: color-mix(in srgb, var(--SmartThemeBodyColor, #ddd) 8%, transparent);
     --wbw-text: var(--SmartThemeBodyColor, #e5e5e5);
-    --wbw-muted: var(--SmartThemeEmColor, #a6a6a6);
+    --wbw-muted: color-mix(in srgb, var(--wbw-text) 62%, var(--SmartThemeEmColor, #a6a6a6));
     --wbw-border: var(--SmartThemeBorderColor, rgba(160, 160, 160, 0.32));
     --wbw-accent: var(--SmartThemeQuoteColor, #96b5b1);
     --wbw-accent-bg: color-mix(in srgb, var(--wbw-accent) 18%, transparent);

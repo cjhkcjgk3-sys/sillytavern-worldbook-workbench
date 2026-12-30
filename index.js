@@ -379,16 +379,19 @@ function resolveActiveTab(states) {
     return activeTabIds[0] ?? MODULES_TAB_ID;
 }
 
-function refreshPanel(id, instance) {
+async function refreshPanel(id, instance) {
     if (!instance?.onPopupOpen) return;
     const log = diagnostics;
     const elapsed = log?.startTimer();
-    const failed = () => log?.recordError(id, 'render', '模块刷新失败');
     try {
-        Promise.resolve(instance.onPopupOpen()).catch(failed).finally(() => {
-            log?.recordTiming(id, 'render', elapsed(), { trace: true });
-        });
-    } catch { failed(); }
+        // A synchronous render ends here, even when other UI work is queued.
+        const work = instance.onPopupOpen();
+        if (typeof work?.then === 'function') await work;
+    } catch {
+        log?.recordError(id, 'render', '模块刷新失败');
+    } finally {
+        log?.recordTiming(id, 'render', elapsed(), { trace: true });
+    }
 }
 
 function refreshVisible(tab) {
@@ -404,13 +407,16 @@ function switchTab(nextTab, refresh = true) {
     const previous = resolveActiveTab(kernel.getModuleStates());
     if (previous === nextTab) return;
     const body = root.querySelector('[data-workbench-body]');
-    tabScrollPositions.set(previous, body.scrollTop);
+    // The passive scroll listener already remembers each tab. Reading scrollTop
+    // around a visibility change forces style and layout even at the origin.
+    const target = tabScrollPositions.get(nextTab) ?? 0;
+    const scrolled = tabScrollPositions.get(previous) ?? 0;
     returnTab = nextTab === MODULES_TAB_ID ? previous : null;
     activeTab = nextTab;
     diagnostics?.recordTabView(nextTab);
     renderKernelUI();
-    body.scrollTop = tabScrollPositions.get(nextTab) ?? 0;
     if (refresh) refreshVisible(nextTab);
+    if (scrolled || target) body.scrollTop = target;
 }
 
 function handleBack(event) {
@@ -543,8 +549,10 @@ function renderKernelUI() {
     const manageHead = root.querySelector('[data-manage-head]');
     if (manageHead) {
         const isManage = currentTab === MODULES_TAB_ID;
-        manageHead.dataset.active = String(isManage);
-        manageHead.setAttribute('aria-selected', String(isManage));
+        if (manageHead.dataset.active !== String(isManage)) {
+            manageHead.dataset.active = String(isManage);
+            manageHead.setAttribute('aria-selected', String(isManage));
+        }
     }
 
     const tabsNode = root.querySelector('[data-workbench-tabs]');
@@ -586,7 +594,9 @@ function renderKernelUI() {
     }
 
     const managerSection = root.querySelector('[data-module-manager]');
-    if (managerSection) managerSection.hidden = currentTab !== MODULES_TAB_ID;
+    if (managerSection && managerSection.hidden !== (currentTab !== MODULES_TAB_ID)) {
+        managerSection.hidden = currentTab !== MODULES_TAB_ID;
+    }
 
     const activeInstanceMap = new Map(kernel.getActiveInstances().map(item => [item.id, item.instance]));
 
@@ -698,7 +708,7 @@ function renderKernelUI() {
             if (elNode.parentElement !== slotsNode) {
                 slotsNode.append(elNode);
             }
-            elNode.hidden = currentTab !== item.id;
+            if (elNode.hidden !== (currentTab !== item.id)) elNode.hidden = currentTab !== item.id;
         }
     }
 
@@ -807,7 +817,7 @@ function mount() {
                         <span class="wbw-badge" data-tone="ok" data-diagnostics-badge>✓ 正常</span>
                     </summary>
                     <div class="wbw-diag-body" data-diagnostics-body>
-                        <small class="wbw-muted-text">日志默认留在本机。反馈只含工作台版本、模块编号、操作与错误类别、耗时和时间。不会发送聊天内容、地址或异常原文。</small>
+                        <small class="wbw-muted-text">日志默认留在本机。诊断含版本、模块编号、操作和错误类别、耗时及时间。通过 App 分享时还附上近期慢请求和错误的接口类别与状态码。均不含聊天内容、地址或异常原文。</small>
                         <div class="wbw-actions">
                             <button type="button" class="menu_button" data-feedback-send>分享诊断</button>
                             <button type="button" class="menu_button" data-feedback-file>下载诊断</button>

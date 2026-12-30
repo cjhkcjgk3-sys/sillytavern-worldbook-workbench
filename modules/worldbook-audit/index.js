@@ -1,3 +1,4 @@
+import { syncBookChoices } from '../../core/worldbook-service.js';
 import { scan } from './scan.js';
 import { render } from './view.js';
 
@@ -33,11 +34,7 @@ export function mount(ctx) {
         run.disabled = !select.value;
     }
     function refresh() {
-        const book = select.value;
-        const names = ctx.worldbook.getNames();
-        select.replaceChildren(new Option('请选择世界书', ''));
-        for (const name of names) select.add(new Option(name, name));
-        select.value = names.includes(book) ? book : '';
+        syncBookChoices(select, ctx.worldbook.getNames(), select.value);
         if (!select.value) reset();
     }
     async function check() {
